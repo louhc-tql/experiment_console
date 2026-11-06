@@ -74,6 +74,27 @@ python3 task_console.py --title "训练控制台" --port 7862 --state-dir /absol
 python3 task_console.py --title "评估控制台" --port 7863 --state-dir /absolute/data/evaluation
 ```
 
+## tmux 与 VS Code 终端
+
+安装脚本会在缺少 tmux 时通过 apt-get 安装，并将远程 VS Code 的默认终端
+设为指定标题的 tmux 配置。需要 Python 3；安装软件时需要 root 或 sudo。
+其他发行版可预先安装 tmux 后运行脚本。
+
+```bash
+bash setup_tmux_vscode.sh --title "训练终端" --session training
+```
+
+`--title` 同时设置配置名称和终端标签标题，默认 tmux。
+`--session` 指定持久化会话名，省略时从标题生成，不同标题使用不同会话。
+新终端会创建或接入该会话。tmux 中启动交互式登录 Bash，
+脚本检查登录初始化文件，确保加载 ~/.bashrc。
+
+默认修改 ~/.vscode-server/data/Machine/settings.json；
+设置 VSCODE_AGENT_FOLDER 时使用其 data/Machine/settings.json。
+可通过 `--settings /path/to/settings.json` 指定其他文件，例如本地 Linux VS Code 设置。
+脚本保留其他设置项，在首次变更前备份原文件；JSONC 注释会随重新序列化移除。
+已有同名终端配置会被更新。打开新的 VS Code 终端后生效。
+
 ## 提交任务
 
 在网页读取剪贴板或粘贴以下启动块，读取剪贴板只填表。Ctrl+Enter 提交，Enter 换行。
