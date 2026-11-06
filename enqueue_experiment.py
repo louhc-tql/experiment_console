@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Submit one console launch block from stdin and print its receipt."""
+import argparse
+import json
+import re
+import sys
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+METADATA = re.compile(r"^\s*#\s*(task|cwd|stderr)\s*[:：=]\s*(.*)$", re.I)
+FIELDS = {"task": "name", "cwd": "cwd", "stderr": "stderr"}
+
+
+def parse_block(block):
+    lines = iter(block.strip().splitlines())
+    payload = {"action": "submit"}
+    for line in lines:
+        match = METADATA.fullmatch(line)
+        if not match:
+            payload["command"] = "\n".join([line, *lines])
+            if any(item.strip() and not item.lstrip().startswith("#")
+                   for item in payload["command"].splitlines()):
+                return payload
+            break
+        payload[FIELDS[match[1].lower()]] = match[2].strip()
+    raise ValueError("启动块缺少实验命令")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=7862)
+    parser.add_argument("--pause-on-failure", action="store_true")
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("端口必须在 1 到 65535 之间")
+    try:
+        payload = parse_block(sys.stdin.read())
+    except ValueError as error:
+        parser.error(str(error))
+
+    base = f"http://127.0.0.1:{args.port}"
+    payload["pause_on_failure"] = args.pause_on_failure
+    try:
+        with urlopen(base + "/api/state", timeout=5) as response:
+            token = json.load(response)["token"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"未提交任务，无法读取控制台令牌：{error}", file=sys.stderr)
+        return 1
+
+    request = Request(
+        base + "/api/action",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-Console-Token": token},
+    )
+    try:
+        with urlopen(request, timeout=5) as response:
+            receipt = json.load(response)
+        if receipt.get("ok") is not True:
+            raise ValueError("控制台未确认提交")
+    except HTTPError as error:
+        print(f"控制台拒绝请求（HTTP {error.code}）。", file=sys.stderr)
+        return 1
+    except (URLError, OSError, ValueError, AttributeError) as error:
+        print(f"提交结果未知，请在控制台核对后再重试：{error}", file=sys.stderr)
+        return 1
+
+    print(json.dumps(receipt, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

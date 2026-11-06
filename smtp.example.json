@@ -1,0 +1,4 @@
+{
+  "sender": "your-account@example.com",
+  "authorization_code": "replace-with-your-smtp-authorization-code"
+}

@@ -1,0 +1,704 @@
+#!/usr/bin/env python3
+"""Local experiment task console."""
+import argparse
+from collections import deque
+from datetime import datetime, time as daytime
+import fcntl
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import shlex
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+
+TOOLS = Path(__file__).resolve().parent
+TAIL = 4096
+SAMPLE_SECONDS = 5
+HISTORY_SECONDS = 60 * 60
+DOWNLOAD_START = re.compile(r"^\s*#\s*(?:phase\s*[:=]\s*download|download(?:\s*[:=]\s*(?:first|true))?|以下载阶段开始)\s*$", re.I)
+LABELS = {
+    "completed": "已完成", "failed": "失败", "cancelled": "已取消",
+    "saved": "已保存·待恢复", "reviewed": "已审阅",
+}
+
+
+def read_tail(path):
+    try:
+        with path.open("rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - TAIL))
+            return stream.read(TAIL).decode("utf-8", errors="ignore")
+    except FileNotFoundError:
+        return ""
+
+
+ANSI_ESCAPE = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+TQDM_LINE = re.compile(rb"\d{1,3}%\|.*\|.*\[[^\r\n]*")
+TQDM_RATE = re.compile(rb"\d+(?:\.\d+)?[A-Za-z]*it\s*\[[^\r\n]*")
+
+
+def clean_stderr_line(line):
+    line = ANSI_ESCAPE.sub(b"", line)
+    if TQDM_LINE.search(line) or TQDM_RATE.search(line):
+        return b""
+    return line
+
+
+def web_stderr(text):
+    lines = re.split(rb"[\r\n]", text.encode("utf-8"))
+    return b"\n".join(clean for line in lines
+                      if (clean := clean_stderr_line(line)).strip()).decode("utf-8")
+
+
+def cpu_ticks():
+    with open("/proc/stat") as stream:
+        ticks = list(map(int, stream.readline().split()[1:9]))
+    return sum(ticks), ticks[3], ticks[4]
+
+
+def change_phase(task, phase, at=None):
+    at = time.time() if at is None else at
+    current = task.pop("phase", None)
+    if current:
+        seconds = max(0, at - current["since"])
+        durations = task.setdefault("phase_seconds", {})
+        name = current["name"]
+        durations[name] = durations.get(name, 0) + seconds
+    if phase:
+        task["phase"] = {"name": phase, "since": at}
+
+
+def record_performance(task, sample, run_dir):
+    phase = task.get("phase")
+    if not phase or phase["name"] not in {"download", "experiment", "saving"}:
+        return
+    if phase["since"] > sample["at"]:
+        return
+    with (run_dir / "performance.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({**sample, "phase": phase["name"]}) + "\n")
+    summary = task.setdefault("performance", {}).setdefault(phase["name"], {})
+    values = {"cpu": sample["cpu"], "wait": sample["wait"]}
+    for gpu in sample["gpu"]:
+        values[f"gpu{gpu['index']}"] = gpu["usage"]
+        values[f"vram{gpu['index']}"] = gpu["used"]
+    for name, value in values.items():
+        metric = summary.setdefault(name, {"count": 0, "mean": 0, "peak": value})
+        metric["count"] += 1
+        metric["mean"] += (value - metric["mean"]) / metric["count"]
+        metric["peak"] = max(metric["peak"], value)
+    return True
+
+
+class Console:
+    def __init__(self, directory, cwd, recipient, shutdown_command=()):
+        self.directory = directory
+        self.cwd = cwd
+        self.recipient = recipient
+        self.shutdown_command = list(shutdown_command)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.lease = (directory / "lock").open("a")
+        fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.state_file = directory / "state.json"
+        self.lock = threading.RLock()
+        self.stopping = False
+        self.shutdown_pending = False
+        self.notifying = 0
+        self.processes = {}
+        self.parked = {}
+        self.samples = deque(maxlen=HISTORY_SECONDS // SAMPLE_SECONDS)
+        self.state = {
+            "queue": [], "downloads": [], "history": [], "active": {},
+            "paused": False, "auto_shutdown": False,
+        }
+        if self.state_file.exists():
+            self.state.update(json.loads(self.state_file.read_text()))
+        stranded = [task for task in self.state["queue"] if task.get("status") == "waiting"]
+        if self.state["active"] or stranded:
+            self.state["queue"] = [task for task in self.state["queue"] if task not in stranded]
+            for task in [*self.state["active"].values(), *stranded]:
+                task.pop("phase", None)
+                task.update(status="cancelled", ended=time.time(), detail="服务中断，未闭合阶段耗时未知")
+                self.state["history"].insert(0, task)
+            self.state["active"].clear()
+            self.state["paused"] = True
+            self.save()
+
+    def save(self):
+        temporary = self.state_file.with_suffix(".tmp")
+        with temporary.open("w", encoding="utf-8") as stream:
+            json.dump(self.state, stream, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(self.state_file)
+
+    def run_dir(self, task):
+        return self.directory / "runs" / task["run_id"]
+
+    def submit(self, data):
+        command = data.get("command", "").strip()
+        if not command:
+            raise ValueError("请输入实验命令")
+        cwd = Path(data.get("cwd") or self.cwd).expanduser().resolve()
+        if not cwd.is_dir():
+            raise ValueError(f"工作目录不存在：{cwd}")
+        task = {
+            "id": uuid4().hex, "name": data.get("name", "").strip() or command.splitlines()[0][:120],
+            "command": command, "cwd": str(cwd), "stderr": data.get("stderr", "").strip(),
+            "save_hint": "",
+            "download": "",
+            "download_first": any(DOWNLOAD_START.fullmatch(line) for line in command.splitlines()),
+            "pause_on_failure": bool(data.get("pause_on_failure")),
+        }
+        self.enqueue(task)
+        return task["id"]
+
+    def enqueue(self, task):
+        key = "downloads" if task["download"] or task.get("download_first") else "queue"
+        change_phase(task, "queued")
+        self.state[key].append(task)
+
+    def action(self, data):
+        with self.lock:
+            action = data.get("action")
+            task_id = None
+            if self.shutdown_pending or self.stopping:
+                raise ValueError("服务正在停止")
+            if action == "submit":
+                task_id = self.submit(data)
+            elif action == "queue_pause":
+                self.state["paused"] = bool(data["value"])
+            elif action == "auto_shutdown":
+                self.state["auto_shutdown"] = bool(data["value"])
+            elif action in {"retry", "review"}:
+                task = next((item for item in self.state["history"] if item["id"] == data.get("id")), None)
+                if task is None:
+                    raise ValueError("任务记录不存在")
+                if action == "review":
+                    note = data.get("note", "").strip()
+                    if task["status"] not in {"completed", "reviewed"} or not note:
+                        raise ValueError("仅可为已完成任务填写审阅意见")
+                    task.update(status="reviewed", note=note)
+                else:
+                    if task["status"] not in {"saved", "cancelled", "failed"}:
+                        raise ValueError("此任务不可重新入队")
+                    copy = {key: task[key] for key in (
+                        "id", "name", "command", "cwd", "stderr", "save_hint", "download", "pause_on_failure"
+                    )}
+                    copy.update(save_hint="", download_first=task.get("download_first", False))
+                    if task["status"] == "saved":
+                        copy.update(command=task["resume_command"], download="", download_first=False)
+                        self.state["history"].remove(task)
+                    else:
+                        copy["id"] = uuid4().hex
+                    self.enqueue(copy)
+            else:
+                self.control(data)
+            self.save()
+            return task_id
+
+    def control(self, data):
+        action = data["action"]
+        slot = data.get("slot", "main")
+        task = self.state["active"].get(slot)
+        process = self.processes.get(slot)
+        if task is None or process is None or task["id"] != data.get("id") or process.poll() is not None:
+            raise ValueError("任务已切换或退出")
+        if action == "pause_on_failure":
+            task["pause_on_failure"] = bool(data["value"])
+            return
+        if action == "terminate":
+            change_phase(task, "cancelling")
+            task["status"] = "cancelling"
+            self.stop_group(process)
+        elif action == "pause" and task["status"] == "running":
+            os.killpg(process.pid, signal.SIGSTOP)
+            change_phase(task, "paused")
+            task["status"] = "paused"
+        elif action == "resume" and task["status"] == "paused":
+            os.killpg(process.pid, signal.SIGCONT)
+            change_phase(task, "download" if slot == "download" else "experiment")
+            task["status"] = "running"
+        elif action == "save" and slot == "main" and task["status"] == "running" and task["save_hint"]:
+            (self.run_dir(task) / "save.request").touch()
+            change_phase(task, "saving")
+            task.update(status="saving", save_requested=time.time())
+        else:
+            raise ValueError("此操作当前不可用")
+
+    @staticmethod
+    def stop_group(process):
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+            os.killpg(process.pid, signal.SIGCONT)
+        except ProcessLookupError:
+            return
+
+        def escalate():
+            time.sleep(5)
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+        threading.Thread(target=escalate, daemon=True).start()
+
+    def discover_script_state(self):
+        for task in self.state["active"].values():
+            capability = self.run_dir(task) / "save-capability"
+            try:
+                with capability.open("rb") as stream:
+                    task["save_hint"] = stream.read(1024).decode("utf-8", errors="replace").strip()
+            except OSError:
+                task["save_hint"] = ""
+
+        task = self.state["active"].get("download")
+        process = self.processes.get("download")
+        if not task or not process or not task.get("download_first") or task["status"] != "running":
+            return
+        if not (self.run_dir(task) / "download-ready").is_file():
+            return
+        try:
+            stat = Path(f"/proc/{process.pid}/stat").read_text()
+        except FileNotFoundError:
+            return
+        if stat.rsplit(")", 1)[1].split()[0] != "T":
+            return
+        self.state["active"].pop("download")
+        self.processes.pop("download")
+        self.parked[task["run_id"]] = process
+        change_phase(task, "handoff")
+        task["status"] = "waiting"
+        self.state["queue"].insert(0, task)
+        self.save()
+        self.terminal("download", task, "下载结束，等待主队列调度")
+
+    def schedule(self):
+        while not self.stopping:
+            with self.lock:
+                if not self.shutdown_pending:
+                    self.discover_script_state()
+                for slot, key in (("download", "downloads"), ("main", "queue")):
+                    if self.shutdown_pending or slot in self.state["active"] or not self.state[key]:
+                        continue
+                    if slot == "main" and (self.state["paused"] or self.notifying):
+                        continue
+                    task = self.state[key].pop(0)
+                    if task.get("status") == "waiting":
+                        process = self.parked.pop(task["run_id"])
+                        self.processes[slot] = process
+                        self.state["active"][slot] = task
+                        change_phase(task, "experiment")
+                        task["status"] = "running"
+                        self.save()
+                        try:
+                            os.killpg(process.pid, signal.SIGCONT)
+                        except ProcessLookupError:
+                            pass
+                        self.terminal(slot, task, "开始实验阶段，恢复原进程")
+                        continue
+                    change_phase(task, "starting")
+                    task.setdefault("started", time.time())
+                    task.update(run_id=uuid4().hex, status="starting")
+                    self.state["active"][slot] = task
+                    self.save()
+                    threading.Thread(target=self.execute, args=(slot, task), daemon=True).start()
+            time.sleep(0.2)
+
+    @staticmethod
+    def terminal(slot, task, message):
+        print(f"\n{'=' * 64}\n[{slot}] {task['name']} · {message}\n{'=' * 64}", flush=True)
+
+    @staticmethod
+    def pump(source, log, destination):
+        with source, log.open("ab", buffering=0) as output:
+            web_output = None
+            if log.name == "stderr":
+                web_output = log.with_name("stderr.web").open("ab", buffering=0)
+            try:
+                Console.copy_output(source, output, destination, web_output)
+            finally:
+                if web_output is not None:
+                    web_output.close()
+
+    @staticmethod
+    def copy_output(source, output, destination, web_output):
+        pending = b""
+        while chunk := source.read1(16384):
+            output.write(chunk)
+            if web_output is not None:
+                lines = re.split(rb"[\r\n]", pending + chunk)
+                pending = lines.pop()
+                for line in lines:
+                    clean = clean_stderr_line(line)
+                    if clean.strip():
+                        web_output.write(clean + b"\n")
+                if len(pending) > 65536:
+                    web_output.write(pending)
+                    pending = b""
+            try:
+                destination.write(chunk)
+                destination.flush()
+            except OSError:
+                pass
+        if web_output is not None:
+            clean = clean_stderr_line(pending)
+            if clean.strip():
+                web_output.write(clean)
+
+    def execute(self, slot, task):
+        code = None
+        detail = ""
+        resume = None
+        run = self.run_dir(task)
+        self.terminal(slot, task, "开始")
+        try:
+            run.mkdir(parents=True)
+            env = os.environ.copy()
+            env.update(
+                TASK_CONSOLE_TASK_ID=task["id"],
+                TASK_CONSOLE_SAVE_CAPABILITY=str(run / "save-capability"),
+                TASK_CONSOLE_DOWNLOAD_READY=str(run / "download-ready"),
+                TASK_CONSOLE_PHASE=slot,
+                TASK_CONSOLE_SAVE_REQUEST=str(run / "save.request"),
+                TASK_CONSOLE_SAVE_RESULT=str(run / "save-result.json"),
+                PYTHONUNBUFFERED="1",
+            )
+            with self.lock:
+                if self.stopping:
+                    raise RuntimeError("服务正在停止")
+                process = subprocess.Popen(
+                    ["bash", "-c", (task["download"] or task["command"]) if slot == "download" else task["command"]],
+                    cwd=task["cwd"], env=env, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                )
+                self.processes[slot] = process
+                change_phase(task, "download" if slot == "download" else "experiment")
+                task.update(pid=process.pid, status="running")
+                self.save()
+            readers = []
+            for stream, name, terminal in (
+                (process.stdout, "stdout", sys.stdout.buffer),
+                (process.stderr, "stderr", sys.stderr.buffer),
+            ):
+                reader = threading.Thread(target=self.pump, args=(stream, run / name, terminal), daemon=True)
+                reader.start()
+                readers.append(reader)
+            code = process.wait()
+            exited_at = time.time()
+            if task["status"] == "cancelling" or self.stopping:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            for reader in readers:
+                reader.join(timeout=1)
+            if task["status"] == "saving":
+                try:
+                    result = json.loads((run / "save-result.json").read_text())
+                    if code == 0 and result.get("ok") is True:
+                        resume = result["resume_command"].strip()
+                    if not resume:
+                        detail = str(result.get("error") or "保存未成功或续跑命令为空")
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    detail = "保存结果缺失或格式错误"
+        except (OSError, RuntimeError) as error:
+            detail = str(error)
+        self.finish(slot, task, code, detail, resume, exited_at if code is not None else time.time())
+
+    def finish(self, slot, task, code, detail, resume, ended):
+        with self.lock:
+            if self.state["active"].get("main") is task:
+                slot = "main"
+            parked = self.parked.pop(task["run_id"], None)
+            if parked is not None:
+                self.state["queue"].remove(task)
+            status = "failed"
+            if slot == "download" and task.get("download_first") and code == 0 and not detail:
+                detail = "进程在交接到实验阶段前退出"
+            if task["status"] == "cancelling" or self.stopping:
+                status = "cancelled"
+            elif resume:
+                status = "saved"
+                task["resume_command"] = resume
+            elif code == 0 and not detail:
+                status = "completed"
+            change_phase(task, None, ended)
+            task.update(status=status, exit_code=code, ended=ended, detail=detail)
+            if parked is None:
+                self.processes.pop(slot, None)
+                self.state["active"].pop(slot)
+            if slot == "download" and status == "completed":
+                task = {key: task[key] for key in (
+                    "id", "name", "command", "cwd", "stderr", "save_hint", "pause_on_failure",
+                    "started", "phase_seconds"
+                )} | {"performance": task.get("performance", {})}
+                change_phase(task, "handoff", ended)
+                task["download"] = ""
+                self.state["queue"].insert(0, task)
+            else:
+                self.state["history"].insert(0, task)
+            if slot == "main" and status == "failed" and task["pause_on_failure"]:
+                self.state["paused"] = True
+            notify = status != "saved" and (slot == "main" or status != "completed")
+            if notify:
+                self.notifying += 1
+            self.save()
+        self.terminal(slot, task, f"{LABELS[status]} · exit {code} {detail}".strip())
+        if notify:
+            try:
+                self.notify(task)
+            finally:
+                with self.lock:
+                    self.notifying -= 1
+
+    @staticmethod
+    def call_tool(arguments, timeout):
+        try:
+            return subprocess.run(arguments, timeout=timeout, check=False).returncode == 0
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"工具调用失败：{error}", file=sys.stderr, flush=True)
+            return False
+
+    def can_shutdown(self, task):
+        return (
+            not self.stopping and not self.shutdown_pending and bool(self.shutdown_command) and self.state["auto_shutdown"]
+            and not self.state["downloads"] and not self.state["active"]
+            and (not self.state["queue"] or (
+                self.state["paused"] and task["status"] == "failed" and task["pause_on_failure"]
+            ))
+        )
+
+    def notify(self, task):
+        status = task["status"]
+        title = f"{LABELS[status]} · {task['name']}"[:200]
+        elapsed = int(task["ended"] - task["started"])
+        message = f"退出码：{task['exit_code']}\n耗时：{elapsed} 秒\n{task['detail']}"
+        accepted = self.call_tool(
+            [sys.executable, str(TOOLS / "send_notification.py"), "--status",
+             "interrupted" if status == "cancelled" else status, "--", title, message], 8,
+        )
+        ended_at = datetime.fromtimestamp(task["ended"]).time()
+        if accepted or daytime(9, 20) <= ended_at <= daytime(18, 30):
+            return
+        with self.lock:
+            shutdown = self.can_shutdown(task)
+            if shutdown:
+                self.shutdown_pending = True
+            count = len(self.state["queue"])
+        try:
+            message += f"\n后续待执行任务：{count} 项"
+            if shutdown:
+                message += "\n兜底邮件投递尝试结束后将尝试自动关机。"
+            if self.recipient:
+                self.call_tool([sys.executable, str(TOOLS / "send_email.py"), "--",
+                                self.recipient, title, message], 45)
+            else:
+                print("未配置兜底邮件收件人", file=sys.stderr, flush=True)
+            if shutdown:
+                self.call_tool(self.shutdown_command, 120)
+        finally:
+            if shutdown:
+                with self.lock:
+                    self.shutdown_pending = False
+
+    def sample(self):
+        previous = cpu_ticks()
+        deadline = time.monotonic() + SAMPLE_SECONDS
+        while not self.stopping:
+            time.sleep(max(0, deadline - time.monotonic()))
+            deadline += SAMPLE_SECONDS
+            if self.stopping:
+                return
+            current = cpu_ticks()
+            delta = [new - old for new, old in zip(current, previous)]
+            previous = current
+            total, idle, wait = delta
+            sample = {
+                "at": time.time(), "cpu": round(100 * (total - idle - wait) / max(total, 1), 1),
+                "wait": round(100 * wait / max(total, 1), 1), "gpu": [],
+            }
+            try:
+                output = subprocess.check_output(
+                    ["nvidia-smi", "--query-gpu=index,utilization.gpu,memory.used,memory.total",
+                     "--format=csv,noheader,nounits"], timeout=2, stderr=subprocess.DEVNULL, text=True,
+                )
+                for line in output.splitlines():
+                    index, usage, used, capacity = map(int, line.split(","))
+                    sample["gpu"].append({"index": index, "usage": usage, "used": used, "total": capacity})
+            except (OSError, subprocess.SubprocessError, ValueError):
+                pass
+            with self.lock:
+                self.samples.append(sample)
+                recorded = False
+                for slot, task in self.state["active"].items():
+                    process = self.processes.get(slot)
+                    if process is not None and process.poll() is None:
+                        try:
+                            if record_performance(task, sample, self.run_dir(task)):
+                                recorded = True
+                        except OSError as error:
+                            print(f"任务性能采样写入失败：{error}", file=sys.stderr, flush=True)
+                if recorded:
+                    self.save()
+
+    def logs(self, run_id):
+        if not re.fullmatch(r"[0-9a-f]{32}", run_id):
+            raise ValueError("无效日志 ID")
+        with self.lock:
+            entries = [*self.state["history"], *self.state["active"].values(), *self.state["queue"]]
+            task = next((item for item in entries if item.get("run_id") == run_id), None)
+        if not task:
+            raise ValueError("日志不存在")
+        run = self.run_dir(task)
+        stderr = run / "stderr"
+        configured = task["stderr"]
+        if configured:
+            external = Path(task["cwd"]) / configured
+            if external.is_file():
+                stderr = external
+        else:
+            redirect = re.search(r"""(?:^|\s)2>>?\s*(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))""", task["command"])
+            if redirect:
+                external = Path(task["cwd"]) / next(value for value in redirect.groups() if value is not None)
+                if external.is_file():
+                    stderr = external
+        filtered = run / "stderr.web"
+        if stderr == run / "stderr" and filtered.is_file():
+            stderr_text = read_tail(filtered)
+        else:
+            stderr_text = web_stderr(read_tail(stderr))
+        return {"stdout": read_tail(run / "stdout"), "stderr": stderr_text}
+
+    def close(self):
+        with self.lock:
+            self.stopping = True
+            if self.state["active"] or self.parked:
+                self.state["paused"] = True
+            for process in [*self.processes.values(), *self.parked.values()]:
+                self.stop_group(process)
+            self.save()
+        deadline = time.monotonic() + 60
+        while (self.state["active"] or self.parked or self.notifying) and time.monotonic() < deadline:
+            time.sleep(0.1)
+
+
+def handler_for(console, port):
+    token = secrets.token_urlsafe(32)
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, status, data, content_type="application/json; charset=utf-8"):
+            body = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.headers.get("Host") not in hosts:
+                self.reply(403, {"error": "无效访问地址"})
+                return
+            target = urlsplit(self.path)
+            try:
+                if target.path == "/":
+                    self.reply(200, (TOOLS / "task_console.html").read_bytes(), "text/html; charset=utf-8")
+                elif target.path == "/performance":
+                    self.reply(200, (TOOLS / "task_console_performance.html").read_bytes(), "text/html; charset=utf-8")
+                elif target.path == "/api/performance":
+                    with console.lock:
+                        payload = {"samples": list(console.samples), "interval": SAMPLE_SECONDS,
+                                   "retention": HISTORY_SECONDS}
+                    self.reply(200, payload)
+                elif target.path == "/api/state":
+                    with console.lock:
+                        self.reply(200, {**console.state, "token": token, "cwd": console.cwd,
+                                         "samples": [console.samples[-1]] if console.samples else [],
+                                         "shutdown_pending": console.shutdown_pending})
+                elif target.path == "/api/logs":
+                    self.reply(200, console.logs(parse_qs(target.query).get("run", [""])[0]))
+                else:
+                    self.reply(404, {"error": "页面不存在"})
+            except (OSError, ValueError) as error:
+                self.reply(400, {"error": str(error)})
+
+        def do_POST(self):
+            if (self.headers.get("Host") not in hosts or
+                    self.headers.get("X-Console-Token") != token):
+                self.reply(403, {"error": "无效请求令牌"})
+                return
+            if self.path != "/api/action":
+                self.reply(404, {"error": "接口不存在"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 256 * 1024:
+                    raise ValueError("请求长度无效")
+                data = json.loads(self.rfile.read(length))
+                task_id = console.action(data)
+                response = {"ok": True}
+                if task_id is not None:
+                    response["task_id"] = task_id
+                self.reply(200, response)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                self.reply(400, {"error": str(error)})
+
+        def log_message(self, *_args):
+            pass
+
+    return Handler
+
+
+def main():
+    config_parser = argparse.ArgumentParser(add_help=False)
+    config_parser.add_argument("--config", type=Path,
+                               default=os.environ.get("EXPERIMENT_CONSOLE_CONFIG"))
+    initial, _ = config_parser.parse_known_args()
+    parser = argparse.ArgumentParser(description=__doc__, parents=[config_parser])
+    config = {}
+    if initial.config:
+        try:
+            config = json.loads(initial.config.read_text(encoding="utf-8"))
+            if not isinstance(config, dict):
+                raise ValueError("配置必须是 JSON 对象")
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+    parser.add_argument("--port", type=int, default=config.get("port", 7862))
+    parser.add_argument("--state-dir", type=Path,
+                        default=config.get("state_dir", Path.home() / ".local/share/experiment-console"))
+    parser.add_argument("--cwd", default=config.get("cwd", str(Path.cwd())))
+    parser.add_argument("--email-to", default=os.environ.get("EXPERIMENT_EMAIL_TO", config.get("email_to", "")))
+    parser.add_argument("--shutdown-command", default=config.get("shutdown_command", ""))
+    args = parser.parse_args()
+    for key, env in (("smtp_config", "EXPERIMENT_SMTP_CONFIG"), ("notify_url", "EXPERIMENT_NOTIFY_URL")):
+        if config.get(key):
+            os.environ.setdefault(env, str(config[key]))
+    console = Console(args.state_dir.expanduser().resolve(), str(Path(args.cwd).expanduser().resolve()),
+                      args.email_to, shlex.split(args.shutdown_command))
+    with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(console, args.port)) as server:
+        for worker in (console.schedule, console.sample):
+            threading.Thread(target=worker, daemon=True).start()
+        print(f"任务控制台 http://127.0.0.1:{args.port}", flush=True)
+        def interrupt(*_args):
+            raise KeyboardInterrupt
+
+        signal.signal(signal.SIGTERM, interrupt)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            console.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>性能监控 · 任务控制台</title>
+<style>
+:root{color-scheme:dark;background:#0c121a;color:#e5edf8;font:15px system-ui}
+body{max-width:1120px;margin:32px auto;padding:0 24px}
+header, .toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+a{color:#a5caed}
+section{border:1px solid #2b3a4d;border-radius:9px;background:#131d2a;padding:16px;margin:16px 0}
+h2{font-size:17px;margin:0 0 12px}
+canvas{display:block;width:100%;height:240px;cursor:crosshair}
+.legend{display:flex;gap:15px;flex-wrap:wrap;color:#b2c6e0}
+#inspection{color:#b2c6e0;margin:12px 0 0}
+#status{color:#b2c6e0} select{font:inherit;padding:5px;background:#101925;color:inherit}
+</style>
+<header><h1>性能监控</h1><a href="/">返回任务控制台</a></header>
+<div class="toolbar">
+  <span id="status" role="status">正在连接</span>
+  <label>显示范围 <select id="range">
+    <option value="300">最近 5 分钟</option>
+    <option value="900" selected>最近 15 分钟</option>
+    <option value="3600">最近 60 分钟</option>
+  </select></label>
+</div>
+<p id="inspection">悬浮曲线可查看同一时刻的两图读数</p>
+<section><h2>CPU 与 I/O WAIT</h2><canvas id="host" aria-label="CPU 和 I/O WAIT 曲线"></canvas><div class="legend"></div></section>
+<section><h2>GPU 利用率与显存</h2><canvas id="gpu" aria-label="GPU 利用率和显存占用曲线"></canvas><div class="legend"></div></section>
+<script>
+const $ = id => document.getElementById(id);
+const colors = ['#87e0ce','#f0ad79','#86b5ff','#d3a0fc','#e8d477','#ef8db4'];
+let samples = [], interval = 5, pending = false;
+let hoverFraction = null, hoverFrame = null;
+const LEFT_MARGIN = 44, RIGHT_MARGIN = 14;
+const hhmm = new Intl.DateTimeFormat(undefined, {hour:'2-digit', minute:'2-digit', hour12:false});
+
+function plot(canvas, lines, start, end, data, selected) {
+  const ratio = window.devicePixelRatio || 1;
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  if (!width) return;
+  canvas.width = width * ratio; canvas.height = height * ratio;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(ratio, ratio);
+  ctx.font = '12px system-ui';
+  const left = LEFT_MARGIN, right = width - RIGHT_MARGIN, top = 12, bottom = height - 27;
+  const x = stamp => left + (right-left)*(stamp-start)/(end-start);
+  const y = percent => bottom - (bottom-top)*percent/100;
+  for (const tick of [0,25,50,75,100]) {
+    ctx.fillStyle = '#a9bbd0';
+    ctx.fillText(tick + '%', 2, y(tick)+4);
+    ctx.strokeStyle = '#36495f';
+    ctx.beginPath(); ctx.moveTo(left,y(tick)); ctx.lineTo(right,y(tick)); ctx.stroke();
+  }
+  ctx.textAlign = 'center';
+  for (let i = 0; i <= 4; i++) {
+    const t = start + (end-start)*i/4;
+    ctx.fillText(hhmm.format(t*1000), x(t), height-7);
+  }
+  if (selected) {
+    const cursor = x(selected.at);
+    ctx.strokeStyle = '#a9bbd0';
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(cursor, top); ctx.lineTo(cursor, bottom); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  const legend = canvas.nextElementSibling;
+  legend.replaceChildren();
+  for (const [index, [label, metric, valueLabel]] of lines.entries()) {
+    const color = colors[index % colors.length];
+    ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = 1.5;
+    let previous = null, latest = null;
+    for (const sample of data) {
+      const value = metric(sample);
+      if (!Number.isFinite(value)) { previous = null; latest = null; continue; }
+      const px = x(sample.at), py = y(value);
+      if (previous !== null && sample.at - previous <= interval * 2) ctx.lineTo(px, py);
+      else ctx.moveTo(px, py);
+      previous = sample.at;
+      latest = sample;
+    }
+    ctx.stroke();
+    const entry = document.createElement('span');
+    entry.style.color = color;
+    const reading = selected || latest;
+    const value = reading && metric(reading);
+    entry.textContent = label + ' · ' + (Number.isFinite(value) ? valueLabel(reading,value) : '—');
+    legend.append(entry);
+    if (Number.isFinite(value)) {
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.arc(x(reading.at),y(value),selected ? 4 : 2.5,0,Math.PI*2); ctx.fill();
+    }
+  }
+  if (!lines.length || !data.length) {
+    ctx.fillStyle = '#a9bbd0';
+    ctx.fillText('暂无采样',width/2,height/2);
+  }
+}
+
+function render() {
+  const end = Math.max(Date.now()/1000, samples.at(-1)?.at || 0);
+  const start = end - Number($('range').value);
+  const data = samples.filter(sample => sample.at >= start);
+  let selected = null;
+  if (hoverFraction !== null) {
+    const target = start + (end - start) * hoverFraction;
+    for (const sample of data) {
+      if (!selected || Math.abs(sample.at - target) < Math.abs(selected.at - target)) selected = sample;
+    }
+  }
+  $('inspection').textContent = selected
+    ? '采样时刻 ' + new Date(selected.at * 1000).toLocaleString()
+    : '悬浮曲线可查看同一时刻的两图读数';
+  const percent = (_, value) => value.toFixed(1) + '%';
+  plot($('host'), [['CPU',s=>s.cpu,percent],['I/O WAIT',s=>s.wait,percent]],start,end,data,selected);
+  const indexes = [...new Set(data.flatMap(s=>s.gpu.map(g=>g.index)))].sort((a,b)=>a-b);
+  const lines = indexes.flatMap(index => {
+    const gpu = sample => sample.gpu.find(g=>g.index===index);
+    return [
+      ['GPU '+index,s=>gpu(s)?.usage,percent],
+      ['GPU '+index+' 显存',s=>100*gpu(s)?.used/gpu(s)?.total,s=>{
+        const {used,total}=gpu(s);
+        return (used/1024).toFixed(1)+' / '+(total/1024).toFixed(1)+' GiB';
+      }]
+    ];
+  });
+  plot($('gpu'),lines,start,end,data,selected);
+}
+async function refresh() {
+  if (pending) return;
+  pending = true;
+  try {
+    const response = await fetch('/api/performance');
+    if (!response.ok) throw new Error('HTTP '+response.status);
+    const data = await response.json();
+    samples = data.samples; interval = data.interval;
+    const last = samples.at(-1);
+    $('status').textContent = '每 '+interval+' 秒采样 · 内存保留约 '+data.retention/60+
+      ' 分钟 · '+(last ? '最近采样 '+new Date(last.at*1000).toLocaleTimeString() : '等待首个样本');
+    render();
+  } catch {
+    $('status').textContent = '连接中断 · 等待下次更新';
+  } finally { pending = false; }
+}
+function scheduleHoverRender() {
+  if (hoverFrame !== null) return;
+  hoverFrame = requestAnimationFrame(() => {
+    hoverFrame = null;
+    render();
+  });
+}
+for (const canvas of [$('host'), $('gpu')]) {
+  canvas.addEventListener('pointermove', event => {
+    const {left, width} = canvas.getBoundingClientRect();
+    const span = width - LEFT_MARGIN - RIGHT_MARGIN;
+    if (span <= 0) return;
+    hoverFraction = Math.max(0, Math.min(1, (event.clientX - left - LEFT_MARGIN) / span));
+    scheduleHoverRender();
+  });
+  canvas.addEventListener('pointerleave', () => {
+    hoverFraction = null;
+    scheduleHoverRender();
+  });
+}
+$('range').onchange = render;
+window.addEventListener('resize',render);
+refresh();
+setInterval(refresh,5000);
+</script>
+</html>

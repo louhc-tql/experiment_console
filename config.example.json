@@ -1,0 +1,9 @@
+{
+  "port": 7862,
+  "cwd": "/absolute/project/path",
+  "state_dir": "/absolute/project/path/.task-console",
+  "email_to": "",
+  "smtp_config": "/absolute/config/path/smtp.json",
+  "notify_url": "http://127.0.0.1:48765/notify",
+  "shutdown_command": ""
+}

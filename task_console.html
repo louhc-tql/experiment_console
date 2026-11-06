@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>任务控制台</title>
+<style>
+:root{--mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;color-scheme:dark;background:#151e2b;color:#f1f5f9;font:15px/1.5 system-ui}
+*{box-sizing:border-box} body{margin:0;display:flex;flex-direction:column;min-height:100vh}
+header,footer{background:#182332;padding:16px 2.7%}
+footer{border-top:1px solid #28374a}
+header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:18px;min-height:70px;background:#121c28;padding-inline:1.4%;border-bottom:1px solid #28374a}
+header strong{font-size:21px} #connection{justify-self:end}
+#performance,#metrics{display:flex;align-items:center}
+.metric{padding:0 16px;border-right:1px solid #28374a;white-space:nowrap}
+.metric-label{font-size:12px;color:#b2c6e0;margin-right:8px}
+.metric-value{font-size:17px;font-weight:700}
+.metric small{font-size:11px;margin-left:10px}
+.track{height:2px;margin-top:5px;background:#263542}
+.track span{display:block;height:100%;background:#75a9c6}
+#show-chart{color:#b2c6e0;padding:5px 14px;white-space:nowrap;font-size:13px}
+main{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:20px 2.7%;flex:1}
+section{min-width:0}h2{font-size:21px;font-weight:750;letter-spacing:.01em;margin:8px 0 18px}
+.queue-heading{display:grid;grid-template-columns:auto minmax(0,1fr);gap:18px;align-items:center;margin-bottom:10px}
+.queue-heading h2{margin:0}
+#download-status{margin:0;padding:8px 12px;font-size:13px}
+#history{max-height:56vh;overflow:auto;padding-right:5px}
+article,details.card,.empty{border:1px solid #40506880;border-radius:11px;background:#1d2939;padding:20px 22px;margin-bottom:14px;box-shadow:0 3px 12px #050b1426,inset 0 1px 0 #ffffff03}
+details.card>summary{padding:4px 0;line-height:1.8;list-style:none}
+details.card>summary::-webkit-details-marker{display:none}
+details.card>summary::before{content:"";display:inline-block;width:6px;height:6px;margin:0 12px 2px 0;border-radius:50%;background:#91a4bc}
+details.card[open]>summary::before{background:#b6d7ef;box-shadow:0 0 0 3px #91a4bc1c}
+details.card summary small{font-size:13px;font-weight:400}
+details.card.is-failed{border-color:#694453}
+.empty{background:#111b2540;border-style:dashed;color:#b4bfce;box-shadow:none}summary{cursor:pointer}
+button,input,textarea{font:inherit;border:1px solid #43546b;border-radius:8px;padding:10px 13px;background:#0f1926;color:inherit}
+button{background:linear-gradient(#2a3b50,#233348);cursor:pointer;margin:2px 4px 2px 0;box-shadow:inset 0 1px 0 #ffffff08;transition:background .15s,border-color .15s}
+button:hover:not(:disabled){background:#334963;border-color:#647a96}button:disabled{opacity:.5;cursor:default}
+button.primary{background:linear-gradient(#2d665c,#24534b);border-color:#477e72;color:#d7f5e9}
+button.primary:hover:not(:disabled){background:#347567}
+button.danger{background:linear-gradient(#543541,#452b35);border-color:#83515e;color:#f0bdc5}
+button.danger:hover:not(:disabled){background:#63404d}
+#pause-queue{border-color:#516782}
+#resume-queue{background:#24463f;border-color:#3b655c;color:#c6e7db}
+input[type="checkbox"]{width:15px;height:15px;margin:0 6px 0 0;vertical-align:middle;accent-color:#9dcdf2;cursor:pointer}
+input:focus-visible,textarea:focus-visible{outline:2px solid #7d9cbd;outline-offset:2px}
+button:focus-visible{outline:2px solid #9ecce9;outline-offset:2px}
+label{color:#bac5d4;font-size:13px}small,.muted{color:#b3becd}
+pre,input[name="cwd"],input[name="stderr"],textarea[name="command"]{font:13px/1.5 var(--mono)}
+pre.command{border:1px solid #394b60;padding:14px 16px;margin:12px 0;background:#0e1924}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b28;padding:12px 14px;border-radius:8px;max-height:12rem;overflow:auto}
+.fields label{display:grid;gap:5px}
+.fields{display:grid;grid-template-columns:1fr 1.5fr 1.2fr auto;gap:8px;align-items:end}
+.fields input,textarea{display:block;width:100%}textarea{resize:vertical;min-height:92px}
+.command-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;margin:10px 0}
+.command-prompt{padding-top:11px;color:#83e2ce;font:700 18px/1.5 var(--mono)}
+.task-heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.task-heading .badge{margin-right:0}
+.runtime{margin-left:auto;font-size:clamp(28px,1.8vw,36px);line-height:1.25;font-weight:800;letter-spacing:-.025em;color:#fff;font-variant-numeric:tabular-nums}
+.task-meta{margin:10px 0;font:13px/1.7 var(--mono);overflow-wrap:anywhere}
+.review-editor{margin:12px 0}
+.review-editor textarea{margin:5px 0;min-height:84px}
+.review-editor small{margin-left:8px}
+.command-row button{margin:0;min-width:clamp(104px,14vw,184px);padding:16px 22px;background:linear-gradient(145deg,#337b69,#225b50);border-color:#5b9b85;color:#f0fff8;font-size:18px;font-weight:700;border-radius:10px;box-shadow:inset 0 1px 0 #b9f6dc26,0 3px 12px #071a1633}
+.command-row button:hover:not(:disabled){background:#2b856f}
+.command-row button:focus-visible{outline:2px solid #9cebd6;outline-offset:2px}
+.badge{display:inline-block;padding:6px 11px;border:1px solid #ffffff08;border-radius:8px;margin-right:10px;background:#284558;color:#c4e4f4;font-size:13px;font-weight:600;line-height:1.4;vertical-align:middle;white-space:nowrap}
+.queued-item{display:flex;align-items:center;gap:10px;min-height:52px;padding:12px 16px}
+.task-heading .badge,.queue-number{padding:8px 16px;font-size:13px;font-weight:700}
+.queue-number{flex:none;min-width:3.4em;margin:0;text-align:center;background:#4b3b60;color:#fff}
+.queue-name{min-width:0;overflow-wrap:anywhere}
+.badge.completed{background:#51432c;color:#f0d59b}
+.badge.failed{background:#512f3b;color:#f1b3be}
+.badge.saved{background:#384b64;color:#c0d2eb}
+.badge.cancelled{background:#3b4350;color:#c8cfd9}
+.badge.reviewed{background:#264c42;color:#b0e5cc}
+.badge.running{background:#28475b;color:#bee1f5}
+#connection{color:#83e2ce}#message{color:#f4a9a9;min-height:1.3em}
+.controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:14px 0}
+.controls label{margin-left:auto}dialog{width:min(800px,95vw);background:#131d2a;border:1px solid #36495f;color:inherit}
+canvas{width:100%;height:230px}
+@media(max-width:850px){.runtime{margin-left:0;width:100%;font-size:28px}.task-heading{gap:10px}.queue-heading{gap:10px}h2{font-size:19px}main,.fields,header{grid-template-columns:1fr}#history{max-height:32vh}#connection{justify-self:start}#performance{flex-wrap:wrap}}
+</style>
+<header>
+  <strong>任务控制台</strong>
+  <div id="performance"><div id="metrics">正在采样…</div><a id="show-chart" href="/performance" target="_blank" rel="noopener">历史曲线 ↗</a></div>
+  <span id="connection">正在连接</span>
+</header>
+<main>
+  <section><h2 id="history-title">已退出任务</h2><div id="history"></div></section>
+  <section>
+    <div class="queue-heading">
+      <h2 id="queue-title">执行与队列</h2>
+      <div id="download-status" class="empty">下载槽 · 空闲</div>
+    </div>
+    <div class="controls">
+      <button id="pause-queue">暂停后续执行</button><button id="resume-queue">继续队列</button>
+      <label><input type="checkbox" id="auto"> 自动关机</label>
+    </div>
+    <div id="download"></div><div id="download-queue"></div><div id="current"></div><div id="queue"></div>
+  </section>
+</main>
+<footer>
+  <form id="submit">
+    <div class="fields">
+      <label>任务名称（可选）<input name="name" placeholder="例如：基线实验"></label>
+      <label>工作目录<input name="cwd"></label>
+      <label>实际 stderr 文件（可选）<input name="stderr" placeholder="留空自动发现"></label>
+      <button type="button" id="paste">读取剪贴板</button>
+    </div>
+    <div class="command-row">
+      <span class="command-prompt" aria-hidden="true">$</span>
+      <textarea aria-label="实验命令" name="command" required placeholder="bash scripts/run_experiment.sh"></textarea>
+      <button class="primary" type="submit">加入队列 ↵</button>
+    </div>
+    <div class="controls">
+      <small>Ctrl+Enter 提交 · Enter 换行 · 剪贴板仅填表</small>
+      <label><input type="checkbox" name="pause_on_failure"> 失败时暂停后续任务执行</label>
+    </div>
+    <div id="message" role="status"></div>
+  </form>
+</footer>
+<script>
+const $ = id => document.getElementById(id);
+const form = $('submit');
+const labels = {starting:'启动中', running:'执行中', paused:'已暂停', cancelling:'取消中',
+  saving:'等待脚本保存', waiting:'下载完成·待调度', completed:'已完成', failed:'失败', saved:'已保存·待恢复',
+  cancelled:'已取消', reviewed:'已审阅'};
+let state, refreshing = false, cwdSet = false;
+const expanded = new Set();
+const reviewDrafts = new Map();
+const savingReviews = new Set();
+function node(tag, content, className) {
+  const item = document.createElement(tag);
+  if (content != null) item.textContent = content;
+  if (className) item.className = className;
+  return item;
+}
+function button(label, callback, style) {
+  const item = node('button', label, style);
+  item.type = 'button';
+  item.onclick = () => Promise.resolve().then(callback).catch(report);
+  return item;
+}
+function report(error) { $('message').textContent = error.message; }
+async function json(url, options) {
+  const response = await fetch(url, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || response.statusText);
+  return data;
+}
+async function action(payload) {
+  $('message').textContent = '';
+  await json('/api/action', {method:'POST', headers:{
+    'Content-Type':'application/json', 'X-Console-Token':state.token
+  }, body:JSON.stringify(payload)});
+  await refresh();
+}
+function elapsed(task) {
+  const seconds = Math.max(0, Math.floor((task.ended || Date.now()/1000) - task.started));
+  return `${Math.floor(seconds/3600)}小时${Math.floor(seconds/60)%60}分${seconds%60}秒`;
+}
+const phaseLabels = {
+  queued:'排队', starting:'启动', download:'下载', handoff:'下载后待调度',
+  experiment:'实验', paused:'暂停', saving:'保存', cancelling:'终止'
+};
+function phaseSummary(task) {
+  const panel = node('div', null, 'muted');
+  const seconds = {...task.phase_seconds};
+  const parts = Object.keys(phaseLabels).filter(name => name in seconds)
+    .map(name => phaseLabels[name] + ' ' + seconds[name].toFixed(1) + ' 秒');
+  if (parts.length) panel.append(node('p', parts.join(' · ')));
+  return panel;
+}
+async function loadLogs(task) {
+  return json('/api/logs?run=' + encodeURIComponent(task.run_id));
+}
+function logs(task, parent, label, collapsible) {
+  const id = task.run_id + ':logs';
+  const details = node(collapsible ? 'details' : 'div');
+  if (collapsible) {
+    details.open = expanded.has(id);
+    details.append(node('summary', label));
+    details.ontoggle = () => {
+      if (!details.isConnected) return;
+      if (details.open) { expanded.add(id); update().catch(report); }
+      else expanded.delete(id);
+    };
+  }
+  const views = {};
+  for (const key of ['stdout','stderr']) {
+    details.append(button('复制 ' + key, async () => {
+      const data = await loadLogs(task);
+      await navigator.clipboard.writeText(data[key]);
+      $('message').textContent = '已复制 ' + key + '（末尾最多 4 KiB）';
+    }));
+    views[key] = node('pre', key + ' · …');
+    details.append(views[key]);
+  }
+  parent.append(details);
+  let pending = false;
+  async function update() {
+    if (pending) return;
+    pending = true;
+    try {
+      const data = await loadLogs(task);
+      if (!details.isConnected) return;
+      for (const key of Object.keys(views)) {
+        const view = views[key];
+        const text = key + '\n' + data[key];
+        if (view.textContent === text) continue;
+        const top = view.scrollTop, left = view.scrollLeft;
+        const atBottom = view.scrollHeight - view.clientHeight - top < 4;
+        view.textContent = text;
+        view.scrollTop = atBottom ? view.scrollHeight : top;
+        view.scrollLeft = left;
+      }
+    } finally {
+      pending = false;
+    }
+  }
+  details.refreshLogs = () => {
+    if (!collapsible || details.open) update().catch(report);
+  };
+  if (!collapsible || details.open) update().catch(report);
+}
+function reviewEditor(task) {
+  const editor = node('div', null, 'review-editor');
+  const label = node('label', '人工审阅意见');
+  const input = node('textarea');
+  const saved = task.note || '';
+  input.value = reviewDrafts.get(task.id) ?? saved;
+  input.placeholder = '输入审阅意见';
+  label.append(input);
+  const status = node('small');
+  status.setAttribute('role', 'status');
+  const save = button('保存意见', async () => {
+    const note = input.value.trim();
+    if (!note || savingReviews.has(task.id)) return;
+    savingReviews.add(task.id);
+    sync();
+    try {
+      await action({action:'review', id:task.id, note});
+      if (reviewDrafts.get(task.id)?.trim() === note) reviewDrafts.delete(task.id);
+      status.textContent = '已保存';
+    } catch (error) {
+      status.textContent = '保存失败：' + error.message;
+      failed = true;
+    } finally {
+      savingReviews.delete(task.id);
+      if (!editor.isConnected) {
+        document.querySelectorAll('.review-editor').forEach(item => item.dispatchEvent(new Event('review-sync')));
+      } else {
+        sync();
+      }
+    }
+  }, 'primary');
+  let failed = false;
+  function sync() {
+    const busy = savingReviews.has(task.id);
+    const current = state?.history.find(item => item.id === task.id)?.note ?? saved;
+    const draft = reviewDrafts.get(task.id) ?? current;
+    if (input.value !== draft) input.value = draft;
+    const dirty = input.value.trim() !== current;
+    input.readOnly = busy;
+    save.disabled = busy || !input.value.trim() || !dirty;
+    if (!failed) status.textContent = busy ? '保存中…' : dirty ? '未保存' : current ? '已保存' : '';
+  }
+  input.oninput = () => {
+    failed = false;
+    reviewDrafts.set(task.id, input.value);
+    sync();
+  };
+  editor.addEventListener('review-sync', sync);
+  editor.append(label, save, status);
+  sync();
+  return editor;
+}
+function historical(task) {
+  const details = node('details', null, 'card');
+  details.open = expanded.has(task.id);
+  if (task.status === 'failed') details.classList.add('is-failed');
+  const title = node('summary');
+  title.append(node('span', labels[task.status], 'badge ' + task.status),
+    node('strong', task.name), node('small', '　耗时 ' + elapsed(task) + '　exit ' + (task.exit_code ?? '—')));
+  details.append(title, node('pre', task.command, 'command'), phaseSummary(task));
+  if (task.detail) details.append(node('p', task.detail));
+  if (['failed','cancelled','saved'].includes(task.status)) {
+    details.append(button(task.status === 'saved' ? '恢复并重新入队' : '重新入队',
+      () => action({action:'retry', id:task.id})));
+  }
+  if (['completed','reviewed'].includes(task.status)) {
+    details.append(reviewEditor(task));
+  }
+  details.ontoggle = () => {
+    if (!details.isConnected) return;
+    if (details.open) {
+      expanded.add(task.id);
+      if (!details.querySelector('.log-area')) {
+        const area = node('div', null, 'log-area');
+        details.append(area);
+        logs(task, area, '', false);
+      }
+    } else expanded.delete(task.id);
+  };
+  if (details.open) {
+    const area = node('div', null, 'log-area');
+    details.append(area);
+    logs(task, area, '', false);
+  }
+  return details;
+}
+function active(task, slot) {
+  const card = node('article');
+  card.dataset.runId = task.run_id;
+  const content = node('div');
+  card.append(content);
+  let signature;
+  function update(next) {
+    task = next;
+    const current = JSON.stringify([task.name,task.status,task.started,task.pid,
+      task.save_hint,task.pause_on_failure,task.command,task.download]);
+    if (signature === current) {
+      content.querySelector('.runtime').textContent = '已运行 ' + elapsed(task);
+    } else {
+      signature = current;
+      content.replaceChildren();
+      const heading = node('div', null, 'task-heading');
+      heading.append(node('span', labels[task.status], 'badge ' + task.status), node('strong', task.name),
+        node('span', '已运行 ' + elapsed(task), 'runtime'));
+      content.append(heading,
+        node('p', '开始 ' + new Date(task.started*1000).toLocaleString() +
+          ' · PID ' + (task.pid || '—') +
+          (slot === 'main' && task.save_hint ? ' · 可保存延期 · ' + task.save_hint : ''), 'muted task-meta'),
+        node('pre', slot === 'download' && task.download ? task.download : task.command, 'command'));
+      const controls = node('div', null, 'controls');
+      const send = (name, value) => action({action:name, id:task.id, slot, value});
+      if (task.status === 'running') {
+        controls.append(button('暂停当前任务', () => send('pause'), 'primary'));
+        if (slot === 'main' && task.save_hint) controls.append(button('保存并延期', () => send('save')));
+      }
+      if (task.status === 'paused') controls.append(button('恢复当前任务', () => send('resume'), 'primary'));
+      if (['running','paused','saving'].includes(task.status)) {
+        controls.append(button('终止当前任务', () => {
+          if (confirm('终止「' + task.name + '」？')) return send('terminate');
+        }, 'danger'));
+      }
+      if (slot === 'main') {
+        const label = node('label', ' 失败时暂停后续任务执行');
+        const check = node('input');
+        check.type = 'checkbox'; check.checked = task.pause_on_failure;
+        check.onchange = () => send('pause_on_failure', check.checked).catch(report);
+        label.prepend(check); controls.append(label);
+      }
+      content.append(controls);
+    }
+  }
+  update(task);
+  logs(task, card, '查看当前输出', true);
+  card.updateTask = next => {
+    update(next);
+    card.lastElementChild.refreshLogs();
+  };
+  return card;
+}
+function renderActive(parent, task, slot) {
+  if (!task) {
+    parent.replaceChildren();
+  } else if (parent.firstElementChild?.dataset.runId === task.run_id) {
+    parent.firstElementChild.updateTask(task);
+  } else {
+    parent.replaceChildren(active(task, slot));
+  }
+}
+function queueItems(tasks) {
+  return tasks.map((task, index) => {
+    const card = node('article', null, 'queued-item');
+    card.append(node('span', String(index + 1), 'badge queue-number'),
+      node('strong', task.name, 'queue-name'));
+    if (task.status === 'waiting') card.append(node('small', labels.waiting, 'muted'));
+    return card;
+  });
+}
+function render() {
+  const {history, downloads, active: running, queue, paused, samples} = state;
+  $('history-title').textContent = '已退出任务 ' + history.length + ' 项';
+  $('queue-title').textContent = '执行与队列 · ' + queue.length + ' 项待执行';
+  // Preserve open historical cards and scroll position while polling.
+  const list = $('history');
+  const signature = JSON.stringify(history);
+  if (list.dataset.signature !== signature) {
+    list.dataset.signature = signature;
+    list.replaceChildren(...history.map(historical));
+  }
+  $('download-status').textContent = '下载槽 · ' + (running.download ? '运行中' : '空闲')
+    + (downloads.length ? ' · ' + downloads.length + ' 项待下载' : '');
+  renderActive($('download'), running.download, 'download');
+  $('download-queue').replaceChildren(...queueItems(downloads));
+  renderActive($('current'), running.main, 'main');
+  $('queue').replaceChildren(...(queue.length ? queueItems(queue) : [node('div','队列为空，可在下方输入命令','empty')]));
+  $('pause-queue').disabled = paused; $('resume-queue').disabled = !paused;
+  $('auto').checked = state.auto_shutdown;
+  $('connection').textContent = state.shutdown_pending ? '已连接 · 正在处理关机' : '已连接 · ' + (paused ? '队列已暂停' : '队列就绪');
+  if (!cwdSet) { form.elements.cwd.value = state.cwd; cwdSet = true; }
+  const sample = samples.at(-1);
+  if (sample) $('metrics').replaceChildren(
+    metric('CPU', sample.cpu),
+    ...sample.gpu.map(g => metric('GPU ' + g.index, g.usage,
+      `显存 ${(g.used/1024).toFixed(1)} / ${(g.total/1024).toFixed(1)} GiB`)),
+    metric('I/O WAIT', sample.wait)
+  );
+}
+function metric(label, value, extra) {
+  const block = node('div', null, 'metric');
+  block.append(node('span', label, 'metric-label'),
+    node('span', value.toFixed(1) + '%', 'metric-value'));
+  if (extra) block.append(node('small', extra));
+  const track = node('div', null, 'track');
+  const fill = node('span');
+  fill.style.width = Math.max(0, Math.min(value, 100)) + '%';
+  track.append(fill);
+  block.append(track);
+  return block;
+}
+async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  try { state = await json('/api/state'); render(); }
+  catch (error) { $('connection').textContent = '连接中断'; report(error); }
+  finally { refreshing = false; }
+}
+$('pause-queue').onclick = () => action({action:'queue_pause',value:true}).catch(report);
+$('resume-queue').onclick = () => action({action:'queue_pause',value:false}).catch(report);
+$('auto').onchange = () => action({action:'auto_shutdown',value:$('auto').checked}).catch(report);
+function parseBlock(text) {
+  const values = {}, fields = {task:'name', cwd:'cwd', stderr:'stderr'};
+  const lines = text.split(/\r?\n/);
+  while (lines.length) {
+    const match = lines[0].match(/^\s*#\s*(task|cwd|stderr)\s*[:：=]\s*(.*)$/i);
+    if (!match) break;
+    values[fields[match[1].toLowerCase()]] = match[2];
+    lines.shift();
+  }
+  return {...values, command:lines.join('\n')};
+}
+$('paste').onclick = async () => {
+  try {
+    const fields = parseBlock(await navigator.clipboard.readText());
+    for (const [key,value] of Object.entries(fields)) form.elements[key].value = value;
+  } catch (error) { report(error); }
+};
+form.onsubmit = async event => {
+  event.preventDefault();
+  const submit = form.querySelector('button.primary');
+  if (submit.disabled) return;
+  submit.disabled = true;
+  try {
+    const fields = Object.fromEntries(new FormData(form));
+    const payload = {...fields, ...parseBlock(fields.command), action:'submit'};
+    await action(payload);
+    for (const key of ['name','command','stderr']) form.elements[key].value = '';
+  } catch (error) { report(error); }
+  finally { submit.disabled = false; }
+};
+form.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && event.ctrlKey) { event.preventDefault(); form.requestSubmit(); }
+});
+refresh();
+setInterval(refresh, 1500);
+</script>
+</html>

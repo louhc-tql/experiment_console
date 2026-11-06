@@ -1,0 +1,139 @@
+# Experiment Console
+
+面向实验脚本的轻量任务控制台。使用 Python 标准库，运行于 Linux，通过 Bash 进程组
+控制任务。默认网页端口为 7862。GPU 监控需要主机提供 nvidia-smi。
+
+控制台提供串行实验队列、并行下载槽、暂停与取消、保存延期、日志回查、人工审阅、
+5 秒资源曲线、阶段耗时与性能归档，以及 Windows 通知和夜间邮件兜底。
+
+## 启动
+
+需要 Python 3.10 或更高版本。
+
+```bash
+git clone git@github.com:louhc-tql/experiment_console.git
+cd experiment_console
+python3 task_console.py --cwd /absolute/project/path
+```
+
+浏览器打开 http://127.0.0.1:7862。服务绑定回环地址。远程使用时配置 SSH 本地转发，
+将本机 7862 转发到实验机的 127.0.0.1:7862。控制台有权执行任意 Shell 命令，
+仅向获授权的操作者开放该转发。
+
+配置方式为复制 config.example.json 到 console.local.json，填写实际路径，
+然后运行 `python3 task_console.py --config console.local.json`。命令行参数优先于
+配置文件。也可通过 EXPERIMENT_CONSOLE_CONFIG 指定配置文件。默认工作目录为启动目录，
+默认数据目录为 ~/.local/share/experiment-console，可通过 --state-dir 指定。
+
+自动关机默认关闭，开关持久化。shutdown_command 为空时不执行关机。
+可将它设置为已有部署脚本的调用，例如 `sh /absolute/path/stop.sh`。
+命令按 Shell 引号规则拆成参数直接执行，管道或重定向应写入部署脚本。
+
+## 提交任务
+
+在网页读取剪贴板或粘贴以下启动块，读取剪贴板只填表。Ctrl+Enter 提交，Enter 换行。
+
+```bash
+# task: 实验名称
+# cwd: /absolute/project/path
+bash scripts/run_experiment.sh
+```
+
+脚本内部重定向 stderr 时，可在命令前增加 `# stderr: /absolute/path/stderr.log`。
+普通 stderr 由控制台捕获。网页查看及复制最多读取末尾 4 KiB，过滤 tqdm 进度条，
+服务终端和原始日志保留完整输出。
+
+直接入队可将同样的启动块通过标准输入交给
+`python3 enqueue_experiment.py`，支持 --port 和 --pause-on-failure。
+工具返回成功回执与任务 ID 后退出。提交结果未知时先人工核对，避免重复入队。
+
+主队列按顺序执行。暂停后续执行时当前任务继续，下载槽继续处理下载。
+运行中任务可暂停、恢复或终止。进程组终止宽限期为 5 秒。
+历史状态包括失败、已保存·待恢复、已完成、已审阅和已取消。
+已完成任务保存人工审阅意见后标记已审阅。失败和取消可复制入队，
+保存延期任务恢复时沿用任务 ID，并从历史移回队列。
+
+## 实验脚本接入
+
+脚本可以直接执行本仓库的 task_console_hook.py，或者使用其环境变量文件协议。
+保持脚本与控制台启动的原进程组一致，下载交接调用需同步执行。
+
+### 下载阶段
+
+启动块元数据之后加入独立注释行 `# phase: download`，原命令进入下载槽。
+下载完成后，脚本调用以下命令：
+
+```bash
+python3 /absolute/console/repository/task_console_hook.py download-ready
+```
+
+该调用通知控制台后暂停原进程组。控制台确认暂停，将原任务插到主队列首位。
+轮到该任务时恢复同一进程组，调用返回，脚本继续实验。下载失败以非零码退出。
+
+### 保存并延期
+
+实验脚本运行时注册保存能力，随后控制台显示「保存并延期」按钮：
+
+```bash
+python3 /absolute/console/repository/task_console_hook.py save-capability "优化器更新完成后保存"
+```
+
+脚本在安全点检查 TASK_CONSOLE_SAVE_REQUEST 指向的文件。请求出现后保存 checkpoint，
+回报续跑命令，并以 0 退出：
+
+```bash
+python3 /absolute/console/repository/task_console_hook.py saved 'bash train.sh --resume /path/checkpoint'
+exit 0
+```
+
+保存失败可调用 `save-failed "原因"` 并退出。成功后任务进入已保存·待恢复状态，
+等待人工恢复入队。TASK_CONSOLE_TASK_ID 在恢复后保持不变。
+
+## 通知与邮件
+
+send_notification.py 使用 EXPERIMENT_NOTIFY_URL，默认向
+http://127.0.0.1:48765/notify POST title、message 和 status。
+EXPERIMENT_NOTIFY_TOKEN 可设置 X-Notify-Token 头。
+
+Windows 端运行 windows_notification_listener.py，需安装 winotify，
+它只监听 Windows 回环地址。使用 SSH 反向转发将实验机 48765 连接至 Windows 接收端。
+接收端支持 /health、提醒式 Toast 和点击聚焦 VS Code。
+
+send_email.py 使用 QQ SMTP SSL 465。将 smtp.example.json 复制到
+~/.config/experiment-console/smtp.json，填写 QQ 发件账户与授权码并设置权限为 600。
+也可通过 EXPERIMENT_SMTP_CONFIG 或控制台配置的 smtp_config 指定其路径。
+使用 `python3 send_email.py recipient@example.com '主题' '正文'` 发信。
+正文为 - 时读取标准输入。
+
+实验完成、失败和取消均尝试推送通知。机器本地时间在 09:20–18:30 之外且通知失败时，
+向 email_to 发送结果与剩余任务数。此时若自动关机已开启、已配置关机命令、
+下载槽无活动，且主队列为空或因本次失败暂停，则在邮件投递尝试后执行关机。
+本机 SMTP 配置、令牌和平台关机密钥由部署侧维护。
+
+## 数据与监控
+
+state.json 原子保存队列、历史、设置、审阅意见和阶段统计。
+runs/<run_id>/ 保存 stdout、stderr、网页过滤日志、性能采样和脚本交互文件。
+原始采样为 performance.jsonl，阶段统计包含样本数、均值与峰值。
+资源统计反映整机和整卡负载。短阶段可能没有样本。
+
+/performance 每 5 秒更新，后端内存保留约 60 分钟采样。
+两张图悬浮时选取同一采样点。服务重启后采样窗口清空。
+历史中的阶段耗时和性能摘要随状态保存。
+单个数据目录仅允许运行一个服务。异常重启后，旧活动任务标记取消并提示核实，
+主队列需手动继续。
+
+## Codex skills
+
+skills/ 中包含 experiment-console-handoff 和 queue-experiment。
+前者生成网页启动块，后者仅在显式调用时通过工具脚本入队。
+实验编号、history.md、评估和项目目录规则由项目自己的 AGENTS.md 指定。
+
+```bash
+python3 install_skills.py
+```
+
+默认在 ~/.agents/skills/ 创建指向本仓库完整技能目录的符号链接。
+支持 --target 指定安装目录。遇到不同来源的现有技能时会停止，需先迁移原文件。
+queue-experiment 的 agents/openai.yaml 保留仅手动触发策略。
+保持仓库检出目录可用。技能未出现时可重启 Codex。
