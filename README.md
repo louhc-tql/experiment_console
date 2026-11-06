@@ -20,24 +20,59 @@ python3 task_console.py --cwd /absolute/project/path
 将本机 7862 转发到实验机的 127.0.0.1:7862。控制台有权执行任意 Shell 命令，
 仅向获授权的操作者开放该转发。
 
-配置方式为复制 config.example.json 到 console.local.json，填写实际路径，
-然后运行 `python3 task_console.py --config console.local.json`。命令行参数优先于
-配置文件。也可通过 EXPERIMENT_CONSOLE_CONFIG 指定配置文件。默认工作目录为启动目录，
-默认数据目录为 ~/.local/share/experiment-console，可通过 --state-dir 指定。
+## 可自定义项目
 
-自动关机默认关闭，开关持久化。shutdown_command 为空时不执行关机。
-可将它设置为已有部署脚本的调用，例如 `sh /absolute/path/stop.sh`。
-命令按 Shell 引号规则拆成参数直接执行，管道或重定向应写入部署脚本。
+将 config.example.json 复制为 console.local.json，填写配置后启动：
 
-通过 `--title "训练控制台"` 或配置文件的 `title` 设置浏览器标签页和页面标题。
-性能页同时显示对应副本名称。命令行参数优先。例如同时运行两个副本：
+```bash
+python3 task_console.py --config console.local.json
+```
+
+控制台启动配置如下。修改后重启对应副本。
+
+| 项目 | JSON 配置键 | 命令行参数 | 默认值与作用 |
+| --- | --- | --- | --- |
+| 网页标题 | `title` | `--title` | `任务控制台`，用于浏览器标签、主页面及性能页 |
+| 监听端口 | `port` | `--port` | `7862`，监听本机回环地址 |
+| 默认工作目录 | `cwd` | `--cwd` | 启动服务时的工作目录，可在提交单个任务时覆盖 |
+| 数据目录 | `state_dir` | `--state-dir` | `~/.local/share/experiment-console`，保存队列、历史、设置和任务产物 |
+| 兜底邮件收件人 | `email_to` | `--email-to` | 空，配置后可接收通知失败时的夜间结果邮件 |
+| SMTP 配置路径 | `smtp_config` | — | `~/.config/experiment-console/smtp.json`，保存发件账户与授权码 |
+| 通知接收地址 | `notify_url` | — | `http://127.0.0.1:48765/notify`，向 Windows 接收端发送通知 |
+| 关机命令 | `shutdown_command` | `--shutdown-command` | 空，配置后可用于满足条件时的自动关机 |
+
+命令行参数优先于配置文件。下列环境变量也可用于部署：
+
+| 环境变量 | 用途与优先级 |
+| --- | --- |
+| `EXPERIMENT_CONSOLE_CONFIG` | 指定配置文件路径，显式 `--config` 优先 |
+| `EXPERIMENT_EMAIL_TO` | 设置兜底收件人，优先于 JSON 的 `email_to`，低于 `--email-to` |
+| `EXPERIMENT_SMTP_CONFIG` | 设置 SMTP 配置路径，优先于 JSON 的 `smtp_config` |
+| `EXPERIMENT_NOTIFY_URL` | 设置通知接收地址，优先于 JSON 的 `notify_url` |
+| `EXPERIMENT_NOTIFY_TOKEN` | 设置通知鉴权令牌，发送端与 Windows 接收端需配置同值，默认不启用令牌校验 |
+
+SMTP 配置文件包含 `sender` 和 `authorization_code`，格式见 smtp.example.json。
+通知工具单独运行时可用 `--url` 覆盖接收地址。控制台调用通知工具时使用上述配置。
+
+网页中可切换自动关机开关，其默认值为关闭，设置会持久化。
+`shutdown_command` 为空时不执行关机，可设置为 `sh /absolute/path/stop.sh`。
+命令按 Shell 引号规则拆成参数直接执行，管道或重定向写入部署脚本。
+关机触发条件见「通知与邮件」。
+
+配套工具还支持以下选项：
+
+| 工具 | 自定义选项 |
+| --- | --- |
+| `enqueue_experiment.py` | `--port` 指定目标副本，默认 7862；`--pause-on-failure` 为新任务开启失败后暂停 |
+| `windows_notification_listener.py` | `--port` 指定接收端口，默认 48765；`--console-only` 仅打印通知以便测试 |
+| `install_skills.py` | `--target` 指定技能安装目录，默认 `~/.agents/skills` |
+
+同时运行两个副本时，分别配置标题、端口和独立数据目录：
 
 ```bash
 python3 task_console.py --title "训练控制台" --port 7862 --state-dir /absolute/data/training
 python3 task_console.py --title "评估控制台" --port 7863 --state-dir /absolute/data/evaluation
 ```
-
-两个副本分别使用独立端口和数据目录。
 
 ## 提交任务
 
