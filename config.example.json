@@ -1,4 +1,5 @@
 {
+  "title": "任务控制台",
   "port": 7862,
   "cwd": "/absolute/project/path",
   "state_dir": "/absolute/project/path/.task-console",

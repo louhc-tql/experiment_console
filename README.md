@@ -29,6 +29,16 @@ python3 task_console.py --cwd /absolute/project/path
 可将它设置为已有部署脚本的调用，例如 `sh /absolute/path/stop.sh`。
 命令按 Shell 引号规则拆成参数直接执行，管道或重定向应写入部署脚本。
 
+通过 `--title "训练控制台"` 或配置文件的 `title` 设置浏览器标签页和页面标题。
+性能页同时显示对应副本名称。命令行参数优先。例如同时运行两个副本：
+
+```bash
+python3 task_console.py --title "训练控制台" --port 7862 --state-dir /absolute/data/training
+python3 task_console.py --title "评估控制台" --port 7863 --state-dir /absolute/data/evaluation
+```
+
+两个副本分别使用独立端口和数据目录。
+
 ## 提交任务
 
 在网页读取剪贴板或粘贴以下启动块，读取剪贴板只填表。Ctrl+Enter 提交，Enter 换行。

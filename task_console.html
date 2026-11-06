@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>任务控制台</title>
+<title>{{CONSOLE_TITLE}}</title>
 <style>
 :root{--mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;color-scheme:dark;background:#151e2b;color:#f1f5f9;font:15px/1.5 system-ui}
 *{box-sizing:border-box} body{margin:0;display:flex;flex-direction:column;min-height:100vh}
@@ -81,7 +81,7 @@ canvas{width:100%;height:230px}
 @media(max-width:850px){.runtime{margin-left:0;width:100%;font-size:28px}.task-heading{gap:10px}.queue-heading{gap:10px}h2{font-size:19px}main,.fields,header{grid-template-columns:1fr}#history{max-height:32vh}#connection{justify-self:start}#performance{flex-wrap:wrap}}
 </style>
 <header>
-  <strong>任务控制台</strong>
+  <strong>{{CONSOLE_TITLE}}</strong>
   <div id="performance"><div id="metrics">正在采样…</div><a id="show-chart" href="/performance" target="_blank" rel="noopener">历史曲线 ↗</a></div>
   <span id="connection">正在连接</span>
 </header>

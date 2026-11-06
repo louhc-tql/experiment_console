@@ -4,6 +4,7 @@ import argparse
 from collections import deque
 from datetime import datetime, time as daytime
 import fcntl
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -590,7 +591,8 @@ class Console:
             time.sleep(0.1)
 
 
-def handler_for(console, port):
+def handler_for(console, port, title="任务控制台"):
+    escaped_title = escape(title, quote=True)
     token = secrets.token_urlsafe(32)
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
 
@@ -613,9 +615,9 @@ def handler_for(console, port):
             target = urlsplit(self.path)
             try:
                 if target.path == "/":
-                    self.reply(200, (TOOLS / "task_console.html").read_bytes(), "text/html; charset=utf-8")
+                    self.reply(200, (TOOLS / "task_console.html").read_text(encoding="utf-8").replace("{{CONSOLE_TITLE}}", escaped_title).encode("utf-8"), "text/html; charset=utf-8")
                 elif target.path == "/performance":
-                    self.reply(200, (TOOLS / "task_console_performance.html").read_bytes(), "text/html; charset=utf-8")
+                    self.reply(200, (TOOLS / "task_console_performance.html").read_text(encoding="utf-8").replace("{{CONSOLE_TITLE}}", escaped_title).encode("utf-8"), "text/html; charset=utf-8")
                 elif target.path == "/api/performance":
                     with console.lock:
                         payload = {"samples": list(console.samples), "interval": SAMPLE_SECONDS,
@@ -675,21 +677,25 @@ def main():
         except (OSError, ValueError) as error:
             parser.error(str(error))
     parser.add_argument("--port", type=int, default=config.get("port", 7862))
+    parser.add_argument("--title", default=config.get("title", "任务控制台"))
     parser.add_argument("--state-dir", type=Path,
                         default=config.get("state_dir", Path.home() / ".local/share/experiment-console"))
     parser.add_argument("--cwd", default=config.get("cwd", str(Path.cwd())))
     parser.add_argument("--email-to", default=os.environ.get("EXPERIMENT_EMAIL_TO", config.get("email_to", "")))
     parser.add_argument("--shutdown-command", default=config.get("shutdown_command", ""))
     args = parser.parse_args()
+    if not isinstance(args.title, str) or not args.title.strip():
+        parser.error("标题必须是非空字符串")
+    args.title = args.title.strip()
     for key, env in (("smtp_config", "EXPERIMENT_SMTP_CONFIG"), ("notify_url", "EXPERIMENT_NOTIFY_URL")):
         if config.get(key):
             os.environ.setdefault(env, str(config[key]))
     console = Console(args.state_dir.expanduser().resolve(), str(Path(args.cwd).expanduser().resolve()),
                       args.email_to, shlex.split(args.shutdown_command))
-    with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(console, args.port)) as server:
+    with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(console, args.port, args.title)) as server:
         for worker in (console.schedule, console.sample):
             threading.Thread(target=worker, daemon=True).start()
-        print(f"任务控制台 http://127.0.0.1:{args.port}", flush=True)
+        print(f"{args.title} http://127.0.0.1:{args.port}", flush=True)
         def interrupt(*_args):
             raise KeyboardInterrupt
 
