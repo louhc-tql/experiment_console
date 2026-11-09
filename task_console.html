@@ -9,7 +9,9 @@
 header,footer{background:#182332;padding:16px 2.7%}
 footer{border-top:1px solid #28374a}
 header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:18px;min-height:70px;background:#121c28;padding-inline:1.4%;border-bottom:1px solid #28374a}
-header strong{font-size:21px} #connection{justify-self:end}
+header strong{font-size:21px}
+.header-status{justify-self:end;display:flex;align-items:center;justify-content:flex-end;gap:18px;flex-wrap:wrap}
+.header-status label{white-space:nowrap}
 #performance,#metrics{display:flex;align-items:center}
 .metric{padding:0 16px;border-right:1px solid #28374a;white-space:nowrap}
 .metric-label{font-size:12px;color:#b2c6e0;margin-right:8px}
@@ -20,9 +22,25 @@ header strong{font-size:21px} #connection{justify-self:end}
 #show-chart{color:#b2c6e0;padding:5px 14px;white-space:nowrap;font-size:13px}
 main{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:20px 2.7%;flex:1}
 section{min-width:0}h2{font-size:21px;font-weight:750;letter-spacing:.01em;margin:8px 0 18px}
-.queue-heading{display:grid;grid-template-columns:auto minmax(0,1fr);gap:18px;align-items:center;margin-bottom:10px}
-.queue-heading h2{margin:0}
-#download-status{margin:0;padding:8px 12px;font-size:13px}
+.queue-heading{display:grid;grid-template-columns:minmax(0,1fr) minmax(230px,.9fr);grid-template-rows:auto auto;column-gap:18px;align-items:start;margin-bottom:14px}
+.queue-heading h2{grid-column:1;grid-row:1;margin:0}
+.queue-heading>.controls{grid-column:1;grid-row:2;margin:10px 0 0}
+.download-slot{grid-column:2;grid-row:1 / 3;min-width:0;position:relative;border:1px dashed #40506880;border-radius:8px;padding:7px 10px;align-self:stretch;background:#111b2540}
+.download-slot-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#download-status{font-size:12px;color:#b4bfce;white-space:nowrap}
+#download-queue{font:12px/1.4 system-ui;min-width:0;max-width:145px;width:50%;padding:3px 5px;background:#0f1926;color:#bac5d4;border:1px solid #43546b;border-radius:5px}
+#download article{background:transparent;border:0;box-shadow:none;border-radius:0;padding:5px 0 0;margin:0}
+.download-task-line{display:flex;align-items:center;gap:7px;min-width:0}
+.download-task-line strong{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.download-task-line .badge{font-size:11px;padding:3px 6px;margin:0;flex:none}
+.download-task-actions{display:flex;align-items:center;gap:5px;margin-top:5px}
+.download-task-actions .download-runtime{font:11px/1.4 var(--mono);color:#b3becd;margin-right:auto;white-space:nowrap}
+.download-slot button{font-size:12px;padding:3px 7px;border-radius:5px;margin:0}
+.download-output{position:relative;flex:none;font-size:12px;color:#b3becd}
+.download-output>summary{white-space:nowrap}
+.download-output>div{position:absolute;top:calc(100% + 8px);right:0;width:min(480px,85vw);padding:12px;background:#1d2939;border:1px solid #43546b;border-radius:8px;box-shadow:0 8px 24px #050b1459;z-index:5}
+.download-output pre{font-size:12px}
+@media(max-width:520px){.queue-heading{grid-template-columns:minmax(0,1fr) minmax(160px,1fr);column-gap:8px}.download-slot{padding:6px}.download-slot-head{gap:4px}#download-queue{max-width:95px}.download-task-actions{flex-wrap:wrap}.download-task-actions .download-runtime{width:100%}}
 #history{max-height:56vh;overflow:auto;padding-right:5px}
 article,details.card,.empty{border:1px solid #40506880;border-radius:11px;background:#1d2939;padding:20px 22px;margin-bottom:14px;box-shadow:0 3px 12px #050b1426,inset 0 1px 0 #ffffff03}
 details.card>summary{padding:4px 0;line-height:1.8;list-style:none}
@@ -74,29 +92,39 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b28;padding:12px 
 .badge.cancelled{background:#3b4350;color:#c8cfd9}
 .badge.reviewed{background:#264c42;color:#b0e5cc}
 .badge.running{background:#28475b;color:#bee1f5}
-#connection{color:#83e2ce}#message{color:#f4a9a9;min-height:1.3em}
+#connection{color:#b3becd}
+#connection[data-status="connected"]{color:#83e2ce}
+#connection[data-status="disconnected"]{color:#f1a4af}#message{color:#f4a9a9;min-height:1.3em}
 .controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:14px 0}
 .controls label{margin-left:auto}dialog{width:min(800px,95vw);background:#131d2a;border:1px solid #36495f;color:inherit}
 canvas{width:100%;height:230px}
-@media(max-width:850px){.runtime{margin-left:0;width:100%;font-size:28px}.task-heading{gap:10px}.queue-heading{gap:10px}h2{font-size:19px}main,.fields,header{grid-template-columns:1fr}#history{max-height:32vh}#connection{justify-self:start}#performance{flex-wrap:wrap}}
+@media(max-width:850px){.runtime{margin-left:0;width:100%;font-size:28px}.task-heading{gap:10px}.queue-heading{gap:10px}h2{font-size:19px}main,.fields,header{grid-template-columns:1fr}#history{max-height:32vh}.header-status{justify-self:start;justify-content:flex-start}#performance{flex-wrap:wrap}}
 </style>
 <header>
   <strong>{{CONSOLE_TITLE}}</strong>
   <div id="performance"><div id="metrics">正在采样…</div><a id="show-chart" href="/performance" target="_blank" rel="noopener">历史曲线 ↗</a></div>
-  <span id="connection">正在连接</span>
+  <div class="header-status">
+    <label><input type="checkbox" id="auto"> 自动关机</label>
+    <span id="connection" data-status="connecting" role="status">正在连接</span>
+  </div>
 </header>
 <main>
   <section><h2 id="history-title">已退出任务</h2><div id="history"></div></section>
   <section>
     <div class="queue-heading">
       <h2 id="queue-title">执行与队列</h2>
-      <div id="download-status" class="empty">下载槽 · 空闲</div>
+      <div class="controls">
+        <button id="pause-queue">暂停后续执行</button><button id="resume-queue">继续队列</button>
+      </div>
+      <div class="download-slot">
+        <div class="download-slot-head">
+          <span id="download-status">下载槽 · 空闲</span>
+          <select id="download-queue" aria-label="查看待下载任务"><option>待下载 0 项</option></select>
+        </div>
+        <div id="download"></div>
+      </div>
     </div>
-    <div class="controls">
-      <button id="pause-queue">暂停后续执行</button><button id="resume-queue">继续队列</button>
-      <label><input type="checkbox" id="auto"> 自动关机</label>
-    </div>
-    <div id="download"></div><div id="download-queue"></div><div id="current"></div><div id="queue"></div>
+    <div id="current"></div><div id="queue"></div>
   </section>
 </main>
 <footer>
@@ -362,13 +390,86 @@ function active(task, slot) {
   };
   return card;
 }
+function downloadCard(task) {
+  const card = node('article');
+  card.dataset.runId = task.run_id;
+  const heading = node('div', null, 'download-task-line');
+  const badge = node('span');
+  const name = node('strong');
+  heading.append(badge, name);
+  const controls = node('div', null, 'download-task-actions');
+  const runtime = node('span', null, 'download-runtime');
+  const pause = button('暂停', () => action({
+    action:task.status === 'paused' ? 'resume' : 'pause', id:task.id, slot:'download'
+  }), 'primary');
+  const cancel = button('取消', () => {
+    if (confirm('终止「' + task.name + '」？')) {
+      return action({action:'terminate', id:task.id, slot:'download'});
+    }
+  }, 'danger');
+  const output = node('details', null, 'download-output');
+  const summary = node('summary', '输出');
+  output.append(summary);
+  const outputArea = node('div');
+  outputArea.setAttribute('aria-label', '下载任务输出');
+  output.append(outputArea);
+  let initialized = false;
+  output.ontoggle = () => {
+    if (output.open && !initialized) {
+      initialized = true;
+      logs(task, outputArea, '', false);
+    }
+  };
+  controls.append(runtime, pause, cancel, output);
+  card.append(heading, controls);
+  card.updateTask = next => {
+    task = next;
+    badge.textContent = task.status === 'running' ? '下载中' : labels[task.status];
+    badge.className = 'badge ' + task.status;
+    name.textContent = task.name;
+    name.title = task.name;
+    runtime.textContent = elapsed(task);
+    pause.textContent = task.status === 'paused' ? '恢复' : '暂停';
+    pause.disabled = !['running','paused'].includes(task.status);
+    cancel.disabled = !['running','paused'].includes(task.status);
+    if (output.open && initialized) outputArea.firstElementChild.refreshLogs();
+  };
+  card.updateTask(task);
+  return card;
+}
+document.addEventListener('click', event => {
+  if (event.target.closest('button, input, select, textarea, a')) return;
+  document.querySelectorAll('.download-output[open]').forEach(output => {
+    if (!output.contains(event.target)) output.open = false;
+  });
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    document.querySelectorAll('.download-output[open]').forEach(output => { output.open = false; });
+  }
+});
+function renderDownloadQueue(tasks) {
+  const select = $('download-queue');
+  const signature = JSON.stringify(tasks.map(task => [task.id,task.name]));
+  if (select.dataset.signature === signature) return;
+  select.dataset.signature = signature;
+  const options = [node('option', '待下载 ' + tasks.length + ' 项')];
+  options[0].value = '';
+  tasks.forEach((task, index) => {
+    const option = node('option', (index + 1) + ' · ' + task.name);
+    option.value = task.id;
+    options.push(option);
+  });
+  select.replaceChildren(...options);
+  select.disabled = tasks.length === 0;
+}
 function renderActive(parent, task, slot) {
   if (!task) {
     parent.replaceChildren();
   } else if (parent.firstElementChild?.dataset.runId === task.run_id) {
     parent.firstElementChild.updateTask(task);
   } else {
-    parent.replaceChildren(active(task, slot));
+    parent.replaceChildren(slot === 'download' ? downloadCard(task) : active(task, slot));
   }
 }
 function queueItems(tasks) {
@@ -391,14 +492,14 @@ function render() {
     list.dataset.signature = signature;
     list.replaceChildren(...history.map(historical));
   }
-  $('download-status').textContent = '下载槽 · ' + (running.download ? '运行中' : '空闲')
-    + (downloads.length ? ' · ' + downloads.length + ' 项待下载' : '');
+  $('download-status').textContent = '下载槽 · ' + (running.download ? '占用中' : '空闲');
   renderActive($('download'), running.download, 'download');
-  $('download-queue').replaceChildren(...queueItems(downloads));
+  renderDownloadQueue(downloads);
   renderActive($('current'), running.main, 'main');
   $('queue').replaceChildren(...(queue.length ? queueItems(queue) : [node('div','队列为空，可在下方输入命令','empty')]));
   $('pause-queue').disabled = paused; $('resume-queue').disabled = !paused;
   $('auto').checked = state.auto_shutdown;
+  $('connection').dataset.status = 'connected';
   $('connection').textContent = state.shutdown_pending ? '已连接 · 正在处理关机' : '已连接 · ' + (paused ? '队列已暂停' : '队列就绪');
   if (!cwdSet) { form.elements.cwd.value = state.cwd; cwdSet = true; }
   const sample = samples.at(-1);
@@ -425,7 +526,11 @@ async function refresh() {
   if (refreshing) return;
   refreshing = true;
   try { state = await json('/api/state'); render(); }
-  catch (error) { $('connection').textContent = '连接中断'; report(error); }
+  catch (error) {
+    $('connection').dataset.status = 'disconnected';
+    $('connection').textContent = '连接中断';
+    report(error);
+  }
   finally { refreshing = false; }
 }
 $('pause-queue').onclick = () => action({action:'queue_pause',value:true}).catch(report);
