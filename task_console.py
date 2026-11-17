@@ -20,6 +20,11 @@ import time
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
+from background_policy import next_main_index, resume_task, should_yield, validate_background
+from queue_order import move_pending
+from maintenance_policy import validate_maintenance, remember_run, purge_runs
+from download_handoff import resume_command as download_resume_command
+
 TOOLS = Path(__file__).resolve().parent
 TAIL = 4096
 SAMPLE_SECONDS = 5
@@ -122,11 +127,17 @@ class Console:
             self.state.update(json.loads(self.state_file.read_text()))
         stranded = [task for task in self.state["queue"] if task.get("status") == "waiting"]
         if self.state["active"] or stranded:
-            self.state["queue"] = [task for task in self.state["queue"] if task not in stranded]
-            for task in [*self.state["active"].values(), *stranded]:
-                task.pop("phase", None)
-                task.update(status="cancelled", ended=time.time(), detail="服务中断，未闭合阶段耗时未知")
-                self.state["history"].insert(0, task)
+            for task in stranded:
+                self.capture_download_resume(task)
+                self.restore_download_handoff(task)
+            for slot, task in self.state["active"].items():
+                if slot == "download" and (self.run_dir(task) / "download-ready").is_file():
+                    self.capture_download_resume(task)
+                    self.restore_download_handoff(task)
+                else:
+                    task.pop("phase", None)
+                    task.update(status="cancelled", ended=time.time(), detail="服务中断，未闭合阶段耗时未知")
+                    self.state["history"].insert(0, task)
             self.state["active"].clear()
             self.state["paused"] = True
             self.save()
@@ -141,6 +152,40 @@ class Console:
 
     def run_dir(self, task):
         return self.directory / "runs" / task["run_id"]
+
+    def capture_download_resume(self, task):
+        marker = self.run_dir(task) / "download-ready"
+        if marker.is_file():
+            try:
+                command = download_resume_command(marker)
+                if command:
+                    task["handoff_resume_command"] = command
+            except (OSError, ValueError) as error:
+                task.pop("handoff_resume_command", None)
+                task["handoff_resume_error"] = str(error)
+
+    def restore_download_handoff(self, task):
+        """Preserve a completed download after losing its parked process."""
+        queue = self.state["queue"]
+        index = next((i for i, other in enumerate(queue) if other["id"] == task["id"]), None)
+        if index is not None:
+            queue.pop(index)
+        remember_run(task)
+        task.pop("phase", None)
+        command = task.get("handoff_resume_command")
+        task.update(status="saved", ended=time.time(),
+                    resume_command=command or task["command"],
+                    detail="下载已完成；" + ("控制台重启后从下载后入口排队续跑" if command else "原进程已退出，需显式重启原下载入口；请确认脚本有断点或去重检查"))
+        if command:
+            self.run_dir(task).mkdir(parents=True, exist_ok=True)
+            (self.run_dir(task) / "task-result.json").write_text(json.dumps(task, ensure_ascii=False), encoding="utf-8")
+            copy = resume_task(task)
+            copy["command"] = command
+            change_phase(copy, "queued")
+            queue.insert(index if index is not None else 0, copy)
+        else:
+            task["download_restart_required"] = True
+            self.state["history"].insert(0, task)
 
     def submit(self, data):
         command = data.get("command", "").strip()
@@ -157,6 +202,8 @@ class Console:
             "download_first": any(DOWNLOAD_START.fullmatch(line) for line in command.splitlines()),
             "pause_on_failure": bool(data.get("pause_on_failure")),
         }
+        task["maintenance"] = validate_maintenance(data.get("maintenance", False))
+        task["background"] = validate_background(data.get("background", False), task["download_first"])
         self.enqueue(task)
         return task["id"]
 
@@ -173,10 +220,39 @@ class Console:
                 raise ValueError("服务正在停止")
             if action == "submit":
                 task_id = self.submit(data)
+            elif action == "set_maintenance":
+                value = validate_maintenance(data.get("value"))
+                tasks = [*self.state["queue"], *self.state["downloads"], *self.state["active"].values()]
+                task = next((item for item in tasks if item["id"] == data.get("id")), None)
+                if task is None:
+                    raise ValueError("只能修改等待或运行中的维护任务标志")
+                task["maintenance"] = value
+                remember_run(task)
+            elif action == "queue_move":
+                move_pending(self.state, data.get("id"), data.get("direction"))
             elif action == "queue_pause":
                 self.state["paused"] = bool(data["value"])
             elif action == "auto_shutdown":
                 self.state["auto_shutdown"] = bool(data["value"])
+            elif action == "set_background":
+                tasks = [*self.state["queue"], *self.state["active"].values(), *self.state["history"]]
+                task = next((item for item in tasks if item["id"] == data.get("id")), None)
+                if task is None:
+                    raise ValueError("任务记录不存在")
+                task["background"] = validate_background(data.get("value"), bool(task.get("download_first") or task.get("download")))
+            elif action == "stop_background":
+                task = next((item for item in self.state["queue"]
+                             if item["id"] == data.get("id") and item.get("background")), None)
+                if task is None or task.get("status") == "waiting":
+                    raise ValueError("此空闲任务当前不在等待队列")
+                self.state["queue"].remove(task)
+                change_phase(task, None)
+                task.update(status="saved", resume_command=task["command"], ended=time.time(),
+                            detail="用户停止等待中的空闲任务；不会自动恢复")
+                task.setdefault("started", task["ended"])
+                task.setdefault("run_id", task.get("last_yield_run_id") or uuid4().hex)
+                self.run_dir(task).mkdir(parents=True, exist_ok=True)
+                self.state["history"].insert(0, task)
             elif action in {"retry", "review"}:
                 task = next((item for item in self.state["history"] if item["id"] == data.get("id")), None)
                 if task is None:
@@ -192,9 +268,15 @@ class Console:
                     copy = {key: task[key] for key in (
                         "id", "name", "command", "cwd", "stderr", "save_hint", "download", "pause_on_failure"
                     )}
-                    copy.update(save_hint="", download_first=task.get("download_first", False))
+                    copy.update(save_hint="", maintenance=task.get("maintenance", False), download_first=task.get("download_first", False),
+                                background=validate_background(data.get("background", task.get("background", False)), task.get("download_first", False)))
+                    for field in ("yield_count", "last_yield_run_id"):
+                        if field in task:
+                            copy[field] = task[field]
                     if task["status"] == "saved":
-                        copy.update(command=task["resume_command"], download="", download_first=False)
+                        if task.get("maintenance_run_ids"):
+                            copy["maintenance_run_ids"] = list(task["maintenance_run_ids"])
+                        copy.update(command=task["resume_command"], download="", download_first=bool(task.get("download_restart_required") and task.get("download_first")))
                         self.state["history"].remove(task)
                     else:
                         copy["id"] = uuid4().hex
@@ -226,12 +308,20 @@ class Console:
             os.killpg(process.pid, signal.SIGCONT)
             change_phase(task, "download" if slot == "download" else "experiment")
             task["status"] = "running"
-        elif action == "save" and slot == "main" and task["status"] == "running" and task["save_hint"]:
-            (self.run_dir(task) / "save.request").touch()
-            change_phase(task, "saving")
-            task.update(status="saving", save_requested=time.time())
+        elif action == "save" and slot == "main" and task["save_hint"] and task["status"] in {"running", "saving"}:
+            self.request_save(task, "manual")
         else:
             raise ValueError("此操作当前不可用")
+
+    def request_save(self, task, reason):
+        """Caller holds self.lock. Never send repeated checkpoint requests."""
+        if task["status"] == "saving":
+            if reason == "manual":
+                task["save_reason"] = "manual"
+            return
+        (self.run_dir(task) / "save.request").touch()
+        change_phase(task, "saving")
+        task.update(status="saving", save_requested=time.time(), save_reason=reason)
 
     @staticmethod
     def stop_group(process):
@@ -272,6 +362,7 @@ class Console:
             return
         if stat.rsplit(")", 1)[1].split()[0] != "T":
             return
+        self.capture_download_resume(task)
         self.state["active"].pop("download")
         self.processes.pop("download")
         self.parked[task["run_id"]] = process
@@ -283,35 +374,44 @@ class Console:
 
     def schedule(self):
         while not self.stopping:
-            with self.lock:
-                if not self.shutdown_pending:
-                    self.discover_script_state()
-                for slot, key in (("download", "downloads"), ("main", "queue")):
-                    if self.shutdown_pending or slot in self.state["active"] or not self.state[key]:
-                        continue
-                    if slot == "main" and (self.state["paused"] or self.notifying):
-                        continue
-                    task = self.state[key].pop(0)
-                    if task.get("status") == "waiting":
-                        process = self.parked.pop(task["run_id"])
-                        self.processes[slot] = process
-                        self.state["active"][slot] = task
-                        change_phase(task, "experiment")
-                        task["status"] = "running"
-                        self.save()
-                        try:
-                            os.killpg(process.pid, signal.SIGCONT)
-                        except ProcessLookupError:
-                            pass
-                        self.terminal(slot, task, "开始实验阶段，恢复原进程")
-                        continue
-                    change_phase(task, "starting")
-                    task.setdefault("started", time.time())
-                    task.update(run_id=uuid4().hex, status="starting")
-                    self.state["active"][slot] = task
-                    self.save()
-                    threading.Thread(target=self.execute, args=(slot, task), daemon=True).start()
+            self.schedule_once()
             time.sleep(0.2)
+
+    def schedule_once(self):
+        with self.lock:
+            if not self.shutdown_pending:
+                self.discover_script_state()
+                current = self.state["active"].get("main")
+                if should_yield(current, self.state["queue"], self.state["paused"]):
+                    self.request_save(current, "preempt")
+                    self.save()
+            for slot, key in (("download", "downloads"), ("main", "queue")):
+                if self.shutdown_pending or slot in self.state["active"] or not self.state[key]:
+                    continue
+                if slot == "main" and (self.state["paused"] or self.notifying):
+                    continue
+                index = next_main_index(self.state[key]) if slot == "main" else 0
+                task = self.state[key].pop(index)
+                if task.get("status") == "waiting":
+                    process = self.parked.pop(task["run_id"])
+                    self.processes[slot] = process
+                    self.state["active"][slot] = task
+                    change_phase(task, "experiment")
+                    task["status"] = "running"
+                    self.save()
+                    try:
+                        os.killpg(process.pid, signal.SIGCONT)
+                    except ProcessLookupError:
+                        pass
+                    self.terminal(slot, task, "开始实验阶段，恢复原进程")
+                    continue
+                change_phase(task, "starting")
+                task.setdefault("started", time.time())
+                task.update(run_id=uuid4().hex, status="starting")
+                remember_run(task)
+                self.state["active"][slot] = task
+                self.save()
+                threading.Thread(target=self.execute, args=(slot, task), daemon=True).start()
 
     @staticmethod
     def terminal(slot, task, message):
@@ -401,6 +501,8 @@ class Console:
                     pass
             for reader in readers:
                 reader.join(timeout=1)
+            if task.get("maintenance") and any(reader.is_alive() for reader in readers):
+                detail = "维护任务输出管道仍未关闭，保留运行记录以便排查"
             if task["status"] == "saving":
                 try:
                     result = json.loads((run / "save-result.json").read_text())
@@ -419,6 +521,17 @@ class Console:
             if self.state["active"].get("main") is task:
                 slot = "main"
             parked = self.parked.pop(task["run_id"], None)
+            if self.stopping and task["status"] != "cancelling" and (parked is not None or (slot == "download" and (self.run_dir(task) / "download-ready").is_file())):
+                self.capture_download_resume(task)
+                # A parked handoff no longer owns the download slot; a newer
+                # download may already be running there during shutdown.
+                if self.state["active"].get(slot) is task:
+                    self.processes.pop(slot, None)
+                    self.state["active"].pop(slot, None)
+                self.restore_download_handoff(task)
+                self.save()
+                self.terminal(slot, task, "下载成果已保留；重启后恢复调度")
+                return
             if parked is not None:
                 self.state["queue"].remove(task)
             status = "failed"
@@ -431,24 +544,44 @@ class Console:
                 task["resume_command"] = resume
             elif code == 0 and not detail:
                 status = "completed"
+            purged = False
+            if status == "completed" and slot == "main" and task.get("maintenance"):
+                try:
+                    remember_run(task)
+                    purge_runs(self.directory, task)
+                    purged = True
+                except (OSError, ValueError, TypeError) as error:
+                    status = "failed"
+                    detail = "维护任务清理失败，保留错误记录：" + str(error)
             change_phase(task, None, ended)
             task.update(status=status, exit_code=code, ended=ended, detail=detail)
             if parked is None:
                 self.processes.pop(slot, None)
                 self.state["active"].pop(slot)
             if slot == "download" and status == "completed":
-                task = {key: task[key] for key in (
+                remember_run(task)
+                retention = {"maintenance": task.get("maintenance", False), "maintenance_run_ids": list(task.get("maintenance_run_ids", []))}
+                task = {**{key: task[key] for key in (
                     "id", "name", "command", "cwd", "stderr", "save_hint", "pause_on_failure",
                     "started", "phase_seconds"
-                )} | {"performance": task.get("performance", {})}
+                )}, "performance": task.get("performance", {}), **retention}
                 change_phase(task, "handoff", ended)
                 task["download"] = ""
                 self.state["queue"].insert(0, task)
-            else:
+            elif (status == "saved" and task.get("background")
+                  and task.get("save_reason") == "preempt" and not self.stopping):
+                # Keep one logical task, but retain each checkpoint cycle on disk.
+                (self.run_dir(task) / "task-result.json").write_text(
+                    json.dumps(task, ensure_ascii=False), encoding="utf-8")
+                copy = resume_task(task)
+                copy.update(yield_count=task.get("yield_count", 0) + 1,
+                            last_yield_run_id=task["run_id"])
+                self.enqueue(copy)
+            elif not purged:
                 self.state["history"].insert(0, task)
             if slot == "main" and status == "failed" and task["pause_on_failure"]:
                 self.state["paused"] = True
-            notify = status != "saved" and (slot == "main" or status != "completed")
+            notify = not purged and status != "saved" and (slot == "main" or status != "completed")
             if notify:
                 self.notifying += 1
             self.save()
@@ -591,8 +724,9 @@ class Console:
             time.sleep(0.1)
 
 
-def handler_for(console, port, title="任务控制台"):
+def handler_for(console, port, title="任务控制台", performance_title=None):
     escaped_title = escape(title, quote=True)
+    escaped_performance_title = escape(performance_title or f"性能监控 · {title}", quote=True)
     token = secrets.token_urlsafe(32)
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
 
@@ -617,7 +751,7 @@ def handler_for(console, port, title="任务控制台"):
                 if target.path == "/":
                     self.reply(200, (TOOLS / "task_console.html").read_text(encoding="utf-8").replace("{{CONSOLE_TITLE}}", escaped_title).encode("utf-8"), "text/html; charset=utf-8")
                 elif target.path == "/performance":
-                    self.reply(200, (TOOLS / "task_console_performance.html").read_text(encoding="utf-8").replace("{{CONSOLE_TITLE}}", escaped_title).encode("utf-8"), "text/html; charset=utf-8")
+                    self.reply(200, (TOOLS / "task_console_performance.html").read_text(encoding="utf-8").replace("{{CONSOLE_TITLE}}", escaped_title).replace("{{PERFORMANCE_TITLE}}", escaped_performance_title).encode("utf-8"), "text/html; charset=utf-8")
                 elif target.path == "/api/performance":
                     with console.lock:
                         payload = {"samples": list(console.samples), "interval": SAMPLE_SECONDS,
@@ -627,7 +761,8 @@ def handler_for(console, port, title="任务控制台"):
                     with console.lock:
                         self.reply(200, {**console.state, "token": token, "cwd": console.cwd,
                                          "samples": [console.samples[-1]] if console.samples else [],
-                                         "shutdown_pending": console.shutdown_pending})
+                                         "shutdown_pending": console.shutdown_pending,
+                                         "background_supported": True, "queue_reorder_supported": True, "maintenance_supported": True, "download_resume_supported": True})
                 elif target.path == "/api/logs":
                     self.reply(200, console.logs(parse_qs(target.query).get("run", [""])[0]))
                 else:
@@ -678,6 +813,7 @@ def main():
             parser.error(str(error))
     parser.add_argument("--port", type=int, default=config.get("port", 7862))
     parser.add_argument("--title", default=config.get("title", "任务控制台"))
+    parser.add_argument("--performance-title", default=config.get("performance_title"))
     parser.add_argument("--state-dir", type=Path,
                         default=config.get("state_dir", Path.home() / ".local/share/experiment-console"))
     parser.add_argument("--cwd", default=config.get("cwd", str(Path.cwd())))
@@ -687,12 +823,16 @@ def main():
     if not isinstance(args.title, str) or not args.title.strip():
         parser.error("标题必须是非空字符串")
     args.title = args.title.strip()
+    if args.performance_title is not None:
+        if not isinstance(args.performance_title, str) or not args.performance_title.strip():
+            parser.error("性能页标题必须是非空字符串")
+        args.performance_title = args.performance_title.strip()
     for key, env in (("smtp_config", "EXPERIMENT_SMTP_CONFIG"), ("notify_url", "EXPERIMENT_NOTIFY_URL")):
         if config.get(key):
             os.environ.setdefault(env, str(config[key]))
     console = Console(args.state_dir.expanduser().resolve(), str(Path(args.cwd).expanduser().resolve()),
                       args.email_to, shlex.split(args.shutdown_command))
-    with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(console, args.port, args.title)) as server:
+    with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(console, args.port, args.title, args.performance_title)) as server:
         for worker in (console.schedule, console.sample):
             threading.Thread(target=worker, daemon=True).start()
         print(f"{args.title} http://127.0.0.1:{args.port}", flush=True)

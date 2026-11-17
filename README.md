@@ -33,6 +33,7 @@ python3 task_console.py --config console.local.json
 | 项目 | JSON 配置键 | 命令行参数 | 默认值与作用 |
 | --- | --- | --- | --- |
 | 网页标题 | `title` | `--title` | `任务控制台`，用于浏览器标签、主页面及性能页 |
+| 性能页标题 | `performance_title` | `--performance-title` | 默认 `性能监控 · {title}`，可独立设置性能页标题 |
 | 监听端口 | `port` | `--port` | `7862`，监听本机回环地址 |
 | 默认工作目录 | `cwd` | `--cwd` | 启动服务时的工作目录，可在提交单个任务时覆盖 |
 | 数据目录 | `state_dir` | `--state-dir` | `~/.local/share/experiment-console`，保存队列、历史、设置和任务产物 |
@@ -136,6 +137,10 @@ python3 /absolute/console/repository/task_console_hook.py download-ready
 该调用通知控制台后暂停原进程组。控制台确认暂停，将原任务插到主队列首位。
 轮到该任务时恢复同一进程组，调用返回，脚本继续实验。下载失败以非零码退出。
 
+需要跨控制台重启续跑时，使用 `download-ready --resume-command '下载后入口命令'`。
+恢复入口必须独立加载磁盘状态；旧脚本在等待进程丢失后保留为“已保存·待恢复”，需显式重启原入口。
+详见[下载交接与重启](docs/download-handoff.md)。
+
 ### 保存并延期
 
 实验脚本运行时注册保存能力，随后控制台显示「保存并延期」按钮：
@@ -203,3 +208,15 @@ python3 install_skills.py
 支持 --target 指定安装目录。遇到不同来源的现有技能时会停止，需先迁移原文件。
 queue-experiment 的 agents/openai.yaml 保留仅手动触发策略。
 保持仓库检出目录可用。技能未出现时可重启 Codex。
+
+## 空闲时运行的可让出任务
+
+网页勾选“空闲时运行”，或用`enqueue_experiment.py --background`提交实现保存/续跑协议的任务。普通主槽任务到来时自动请求保存，待资源释放后执行普通任务，队列清空后自动续跑。手动保存则保持停止；保存失败不会自动重试。调度仅分普通/空闲两类，不依赖具体服务，下载槽独立。详细契约、状态持久化、升级说明及CPU测试见[空闲任务说明](docs/background-tasks.md)。
+
+### 等待队列顺序
+
+普通任务、空闲任务和待下载任务各自支持置顶、上移、下移、置底。只调整等待顺序，不打断当前任务或改变普通任务优先规则。后端使用原`/api/action`的`queue_move`操作，并持久化结果；旧服务进程需在任务完成/保存后重启加载新接口。详见[队列排序说明](docs/queue-order.md)。
+
+### 维护任务保留策略
+
+通过网页勾选或CLI的`--maintenance`显式标记维护任务。最终正常完成后不保留控制台历史、运行日志及性能文件；异常、取消或保存待续跑时保留。只清理控制台自身记录，不删除实验结果或服务数据。标记随续跑和下载交接传递；旧服务需安全重启加载。详见[维护任务说明](docs/maintenance-tasks.md)。

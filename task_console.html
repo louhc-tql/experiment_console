@@ -85,7 +85,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b28;padding:12px 
 .queued-item{display:flex;align-items:center;gap:10px;min-height:52px;padding:12px 16px}
 .task-heading .badge,.queue-number{padding:8px 16px;font-size:13px;font-weight:700}
 .queue-number{flex:none;min-width:3.4em;margin:0;text-align:center;background:#4b3b60;color:#fff}
-.queue-name{min-width:0;overflow-wrap:anywhere}
+.queue-name{min-width:0;overflow-wrap:anywhere;flex:1}.queue-order-controls{display:flex;gap:4px;flex:0 0 auto;flex-wrap:nowrap;margin-left:auto}.queue-order-controls button{display:grid;place-items:center;min-width:0;width:30px;height:30px;margin:0;padding:5px}.queue-order-controls svg{display:block;width:17px;height:17px;pointer-events:none}.queue-sort-note{margin:8px 0;color:#a6b9ca;font-size:12px}.download-order{margin-top:8px}.queued-item{flex-wrap:wrap}
 .badge.completed{background:#51432c;color:#f0d59b}
 .badge.failed{background:#512f3b;color:#f1b3be}
 .badge.saved{background:#384b64;color:#c0d2eb}
@@ -121,10 +121,11 @@ canvas{width:100%;height:230px}
           <span id="download-status">下载槽 · 空闲</span>
           <select id="download-queue" aria-label="查看待下载任务"><option>待下载 0 项</option></select>
         </div>
-        <div id="download"></div>
+        <div id="download"></div><details class="download-order"><summary>调整待下载顺序</summary><div id="download-order"></div></details>
       </div>
     </div>
-    <div id="current"></div><div id="queue"></div>
+    <div id="current"></div><p id="queue-sort-note" class="queue-sort-note"></p><div id="queue"></div>
+    <section id="background-section" aria-label="空闲任务" hidden><h3>空闲任务</h3><p class="muted">仅主队列空闲时运行。普通任务到来后请求保存，待当前工作完成并释放资源再让出；自动让出后会续跑，手动保存后保持停止。</p><div id="background"></div></section>
   </section>
 </main>
 <footer>
@@ -143,6 +144,8 @@ canvas{width:100%;height:230px}
     <div class="controls">
       <small>Ctrl+Enter 提交 · Enter 换行 · 剪贴板仅填表</small>
       <label><input type="checkbox" name="pause_on_failure"> 失败时暂停后续任务执行</label>
+      <label title="任务必须实现保存及续跑协议；不支持下载交接"><input type="checkbox" name="background"> 空闲时运行（可保存让出）</label>
+      <label title="成功后清理控制台历史、日志与运行记录；异常或保存待续跑时保留"><input type="checkbox" name="maintenance"> 维护任务（成功后清理）</label>
     </div>
     <div id="message" role="status"></div>
   </form>
@@ -308,12 +311,12 @@ function historical(task) {
   details.open = expanded.has(task.id);
   if (task.status === 'failed') details.classList.add('is-failed');
   const title = node('summary');
-  title.append(node('span', labels[task.status], 'badge ' + task.status),
+  title.append(node('span', (task.maintenance ? '维护 · ' : '') + labels[task.status], 'badge ' + task.status),
     node('strong', task.name), node('small', '　耗时 ' + elapsed(task) + '　exit ' + (task.exit_code ?? '—')));
   details.append(title, node('pre', task.command, 'command'), phaseSummary(task));
   if (task.detail) details.append(node('p', task.detail));
   if (['failed','cancelled','saved'].includes(task.status)) {
-    details.append(button(task.status === 'saved' ? '恢复并重新入队' : '重新入队',
+    details.append(button(task.download_restart_required ? '重新进入下载入口（需脚本断点/去重）' : task.status === 'saved' ? '恢复并重新入队' : '重新入队',
       () => action({action:'retry', id:task.id})));
   }
   if (['completed','reviewed'].includes(task.status)) {
@@ -337,6 +340,15 @@ function historical(task) {
   }
   return details;
 }
+function maintenanceControl(task) {
+  const label=node('label', ' 维护任务（成功后清理）');
+  label.title='仅清理控制台自身的记录与运行目录；失败、取消和保存待续跑保留';
+  const check=node('input');check.type='checkbox';check.checked=!!task.maintenance;
+  check.disabled=state.maintenance_supported!==true;
+  check.setAttribute('aria-label','标记为维护任务');
+  check.onchange=()=>action({action:'set_maintenance',id:task.id,value:check.checked}).catch(report);
+  label.prepend(check);return label;
+}
 function active(task, slot) {
   const card = node('article');
   card.dataset.runId = task.run_id;
@@ -346,14 +358,14 @@ function active(task, slot) {
   function update(next) {
     task = next;
     const current = JSON.stringify([task.name,task.status,task.started,task.pid,
-      task.save_hint,task.pause_on_failure,task.command,task.download]);
+      task.save_hint,task.pause_on_failure,task.command,task.download,task.background,task.save_reason,task.maintenance]);
     if (signature === current) {
       content.querySelector('.runtime').textContent = '已运行 ' + elapsed(task);
     } else {
       signature = current;
       content.replaceChildren();
       const heading = node('div', null, 'task-heading');
-      heading.append(node('span', labels[task.status], 'badge ' + task.status), node('strong', task.name),
+      heading.append(node('span', (task.maintenance ? '维护任务 · ' : '') + (task.background ? '空闲任务 · ' : '') + (task.status === 'saving' && task.save_reason === 'preempt' ? '正在让出' : labels[task.status]), 'badge ' + task.status), node('strong', task.name),
         node('span', '已运行 ' + elapsed(task), 'runtime'));
       content.append(heading,
         node('p', '开始 ' + new Date(task.started*1000).toLocaleString() +
@@ -363,9 +375,10 @@ function active(task, slot) {
       const controls = node('div', null, 'controls');
       const send = (name, value) => action({action:name, id:task.id, slot, value});
       if (task.status === 'running') {
-        controls.append(button('暂停当前任务', () => send('pause'), 'primary'));
-        if (slot === 'main' && task.save_hint) controls.append(button('保存并延期', () => send('save')));
+        if (!task.background) controls.append(button('暂停当前任务', () => send('pause'), 'primary'));
+        if (slot === 'main' && task.save_hint) controls.append(button(task.background ? '保存并停止' : '保存并延期', () => send('save')));
       }
+      if (task.background && task.status === 'saving' && task.save_reason === 'preempt') controls.append(button('保存后保持停止', () => send('save')));
       if (task.status === 'paused') controls.append(button('恢复当前任务', () => send('resume'), 'primary'));
       if (['running','paused','saving'].includes(task.status)) {
         controls.append(button('终止当前任务', () => {
@@ -379,6 +392,7 @@ function active(task, slot) {
         check.onchange = () => send('pause_on_failure', check.checked).catch(report);
         label.prepend(check); controls.append(label);
       }
+      controls.append(maintenanceControl(task));
       content.append(controls);
     }
   }
@@ -420,12 +434,14 @@ function downloadCard(task) {
       logs(task, outputArea, '', false);
     }
   };
-  controls.append(runtime, pause, cancel, output);
+  const maintenance=maintenanceControl(task);
+  controls.append(runtime, pause, cancel, maintenance, output);
   card.append(heading, controls);
   card.updateTask = next => {
     task = next;
     badge.textContent = task.status === 'running' ? '下载中' : labels[task.status];
     badge.className = 'badge ' + task.status;
+    maintenance.querySelector('input').checked=!!task.maintenance;
     name.textContent = task.name;
     name.title = task.name;
     runtime.textContent = elapsed(task);
@@ -472,19 +488,51 @@ function renderActive(parent, task, slot) {
     parent.replaceChildren(slot === 'download' ? downloadCard(task) : active(task, slot));
   }
 }
+function queueMoveIcon(direction) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  for (const [key, value] of Object.entries({viewBox:'0 0 16 16',fill:'none',stroke:'currentColor','stroke-width':'1.6','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',focusable:'false'})) svg.setAttribute(key,value);
+  const paths = {first:'M4 2h8 M8 14V5 M4.5 8.5 8 5l3.5 3.5',up:'m4 10 4-4 4 4',down:'m4 6 4 4 4-4',last:'M4 14h8 M8 2v9 M4.5 7.5 8 11l3.5-3.5'};
+  const path=document.createElementNS(ns,'path');path.setAttribute('d',paths[direction]);svg.append(path);return svg;
+}
+function orderControls(task, index, length) {
+  const group = node('span', null, 'queue-order-controls');
+  group.setAttribute('role', 'group'); group.setAttribute('aria-label', task.name + '的队列顺序');
+  for (const [direction, label, edge] of [['first','置顶',index===0],['up','上移',index===0],['down','下移',index===length-1],['last','置底',index===length-1]]) {
+    const item = button('', async () => {
+      group.querySelectorAll('button').forEach(b => {b.disabled=true;});
+      try {await action({action:'queue_move', id:task.id, direction});}
+      catch (error) {await refresh().catch(()=>{});throw error;}
+    });
+    item.append(queueMoveIcon(direction));item.setAttribute('aria-label',label);
+    item.disabled = edge || state.queue_reorder_supported !== true;
+    item.title = label + '：' + (state.queue_reorder_supported === true ? '仅在本组等待任务中移动，不打断当前任务' : '当前后端未加载排序接口，重启控制台后可用');
+    group.append(item);
+  }
+  return group;
+}
 function queueItems(tasks) {
   return tasks.map((task, index) => {
     const card = node('article', null, 'queued-item');
     card.append(node('span', String(index + 1), 'badge queue-number'),
       node('strong', task.name, 'queue-name'));
+    if (task.maintenance) card.append(node('small','维护','badge'));
     if (task.status === 'waiting') card.append(node('small', labels.waiting, 'muted'));
+    card.append(orderControls(task,index,tasks.length));
     return card;
   });
 }
 function render() {
   const {history, downloads, active: running, queue, paused, samples} = state;
   $('history-title').textContent = '已退出任务 ' + history.length + ' 项';
-  $('queue-title').textContent = '执行与队列 · ' + queue.length + ' 项待执行';
+  const backgroundSupported = state.background_supported === true;
+  $('background-section').hidden = !backgroundSupported;
+  form.elements.background.disabled = !backgroundSupported;
+  form.elements.maintenance.disabled = state.maintenance_supported !== true;
+  if (!state.maintenance_supported) {form.elements.maintenance.checked=false;form.elements.maintenance.parentElement.title="当前服务未加载维护任务支持，安全重启后可用";}
+  const ordinary = queue.filter(task => !task.background);
+  const background = queue.filter(task => task.background);
+  $('queue-title').textContent = '执行与队列 · ' + ordinary.length + ' 项待执行';
   // Preserve open historical cards and scroll position while polling.
   const list = $('history');
   const signature = JSON.stringify(history);
@@ -495,8 +543,15 @@ function render() {
   $('download-status').textContent = '下载槽 · ' + (running.download ? '占用中' : '空闲');
   renderActive($('download'), running.download, 'download');
   renderDownloadQueue(downloads);
+  $('download-order').replaceChildren(...(downloads.length ? queueItems(downloads) : [node('p','暂无等待下载任务','muted')]));
+  $('queue-sort-note').textContent = state.queue_reorder_supported === true ? '可调整各组等待顺序；普通任务优先于空闲任务，不影响当前运行。' : '当前后端尚未加载队列排序接口，更新代码后需重启控制台启用。';
   renderActive($('current'), running.main, 'main');
-  $('queue').replaceChildren(...(queue.length ? queueItems(queue) : [node('div','队列为空，可在下方输入命令','empty')]));
+  $('queue').replaceChildren(...(ordinary.length ? queueItems(ordinary) : [node('div','队列为空，可在下方输入命令','empty')]));
+  $('background').replaceChildren(...(background.length ? background.map((task,index) => {
+    const card = node('article', null, 'queued-item');
+    card.append(node('strong', task.name), node('small', paused ? '队列已暂停' : '等待空闲', 'muted'), button('保持停止', () => action({action:'stop_background', id:task.id})), orderControls(task,index,background.length));
+    return card;
+  }) : [node('p', running.main?.background ? '空闲任务正在上方运行' : '暂无等待中的空闲任务', 'muted')]));
   $('pause-queue').disabled = paused; $('resume-queue').disabled = !paused;
   $('auto').checked = state.auto_shutdown;
   $('connection').dataset.status = 'connected';
@@ -560,9 +615,10 @@ form.onsubmit = async event => {
   submit.disabled = true;
   try {
     const fields = Object.fromEntries(new FormData(form));
-    const payload = {...fields, ...parseBlock(fields.command), action:'submit'};
+    const payload = {...fields, ...parseBlock(fields.command), background:form.elements.background.checked, maintenance:form.elements.maintenance.checked, action:'submit'};
     await action(payload);
     for (const key of ['name','command','stderr']) form.elements[key].value = '';
+    form.elements.maintenance.checked=false;
   } catch (error) { report(error); }
   finally { submit.disabled = false; }
 };

@@ -30,6 +30,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=7862)
     parser.add_argument("--pause-on-failure", action="store_true")
+    parser.add_argument("--background", action="store_true",
+                        help="仅空闲时运行，普通任务到来时经保存协议让出主槽")
+    parser.add_argument("--maintenance", action="store_true",
+                        help="维护任务：成功后清理控制台记录，异常时保留")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("端口必须在 1 到 65535 之间")
@@ -40,9 +44,18 @@ def main():
 
     base = f"http://127.0.0.1:{args.port}"
     payload["pause_on_failure"] = args.pause_on_failure
+    payload["background"] = args.background
+    payload["maintenance"] = args.maintenance
     try:
         with urlopen(base + "/api/state", timeout=5) as response:
-            token = json.load(response)["token"]
+            state = json.load(response)
+            token = state["token"]
+            if args.maintenance and state.get("maintenance_supported") is not True:
+                print("未提交任务：控制台尚未加载维护任务清理支持，请先安全重启。", file=sys.stderr)
+                return 1
+            if args.background and state.get("background_supported") is not True:
+                print("未提交任务：控制台尚不支持空闲任务，请先升级并安全重启。", file=sys.stderr)
+                return 1
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"未提交任务，无法读取控制台令牌：{error}", file=sys.stderr)
         return 1

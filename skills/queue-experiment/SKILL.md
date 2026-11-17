@@ -5,11 +5,20 @@ description: 用户显式调用时，将实验启动块通过工具脚本提交�
 
 仅在用户显式调用 `$queue-experiment` 时提交正式实验。确认本次任务的真实入口、参数和工作目录可用，按项目约定完成必要的小样本检查与结果留档。
 
-解析本技能目录的真实路径，使用相对该目录的 `../../enqueue_experiment.py` 提交启动块一次。工具支持 `--port` 指定控制台端口，默认 7862。将下面工具路径、任务名、工作目录和命令替换成实际值。元数据放在命令前，只有已接入下载交接的任务才添加 `# phase: download`。
+
+默认不启用“失败时暂停后续任务”：使用入队工具时不添加 `--pause-on-failure`，直接调用API时显式使用 `pause_on_failure: false`。仅用户明确要求时开启，不因任务是恢复、诊断或正式实验而自行开启。
+
+## 控制台任务标题
+
+提交的任务标题必须让人不打开配置即可理解目的，不能只写实验编号、文件名或“测试/恢复”。有项目短编号时采用“编号 · 简短目的或关键对照”，例如 `v25 · Intern-Decision视觉与语言前向耗时分析`、`v24-recovery01 · 物品异常提示与前移正常参考（入口修复）`；无短编号时使用清楚的任务描述。标题写实验意图，不把预期结果写成既成结论，也不堆砌完整参数。
+
+短编号仍是稳定实验标识：配置目录和结果目录按项目的编号约定保留（例如 `experiments/v25/`、`~/report/v25/`），控制台 `# task:` 使用含说明的完整标题。在配置/历史记录或提交留档中明确记录“短编号—完整标题—结果目录—控制台任务ID”的对应关系；恢复任务同时记录原实验标识。若项目另有目录命名约定，遵循该约定并明确对应关系，不因增加显示标题移动或重命名已有产物。提交前检查标题及此对应关系；提交后向用户报告完整标题与任务ID。
+
+解析本技能目录的真实路径，使用相对该目录的 `../../enqueue_experiment.py` 提交启动块一次。工具支持 `--port` 指定控制台端口，默认 7862。本机控制台端口为 8862，提交时必须添加 `--port 8862`。将下面工具路径、任务名、工作目录和命令替换成实际值。元数据放在命令前，只有已接入下载交接的任务才添加 `# phase: download`。
 
 ```bash
-python3 /absolute/console/repository/enqueue_experiment.py <<'EXPERIMENT'
-# task: 实验名称
+python3 /absolute/console/repository/enqueue_experiment.py --port 8862 <<'EXPERIMENT'
+# task: vNN · 实验目的或关键对照
 # cwd: /absolute/project/path
 bash scripts/run_experiment.sh
 EXPERIMENT

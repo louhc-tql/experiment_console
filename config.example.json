@@ -1,5 +1,6 @@
 {
   "title": "任务控制台",
+  "performance_title": "性能监控 · 任务控制台",
   "port": 7862,
   "cwd": "/absolute/project/path",
   "state_dir": "/absolute/project/path/.task-console",
