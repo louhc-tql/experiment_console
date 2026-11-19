@@ -39,7 +39,10 @@ def matching_window(windows, selector):
             parts = title.casefold().split(" - ")
             if parts[-1] in {"visual studio code", "visual studio code - insiders"}:
                 parts.pop()
-            workspace = re.sub(r"\s*\[ssh:.*\]$", "", parts[-1]).strip() if parts else ""
+            workspace = parts[-1].strip() if parts else ""
+            # VS Code appends a localized Workspace marker to named workspaces.
+            workspace = re.sub(r"(?:\s+(?:\((?:工作区|workspace)\)|\[ssh:[^\]]+\]))+$",
+                               "", workspace)
             if name and workspace == name:
                 matches.append(handle)
     else:
