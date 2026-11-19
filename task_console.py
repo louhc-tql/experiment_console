@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import secrets
 import signal
+import socket
 import shlex
 import subprocess
 import sys
@@ -228,6 +229,8 @@ class Console:
                     raise ValueError("只能修改等待或运行中的维护任务标志")
                 task["maintenance"] = value
                 remember_run(task)
+            elif action == "queue_cancel":
+                self.cancel_pending(data.get("id"))
             elif action == "queue_move":
                 move_pending(self.state, data.get("id"), data.get("direction"))
             elif action == "queue_pause":
@@ -285,6 +288,32 @@ class Console:
                 self.control(data)
             self.save()
             return task_id
+
+    def cancel_pending(self, task_id):
+        """Remove waiting work under the scheduler lock."""
+        for key in ("queue", "downloads"):
+            queue = self.state[key]
+            task = next((item for item in queue if item["id"] == task_id), None)
+            if task is None:
+                continue
+            process = self.parked.get(task.get("run_id"))
+            if task.get("status") == "waiting" and process is None:
+                raise ValueError("等待进程已切换，请刷新队列")
+            queue.remove(task)
+            if process is not None:
+                change_phase(task, "cancelling")
+                task["status"] = "cancelling"
+                self.stop_group(process)
+            else:
+                ended = time.time()
+                change_phase(task, None, ended)
+                task.setdefault("started", ended)
+                task.setdefault("run_id", task.get("last_yield_run_id") or uuid4().hex)
+                task.update(status="cancelled", ended=ended, exit_code=None,
+                            detail="用户取消等待中的任务")
+                self.state["history"].insert(0, task)
+            return
+        raise ValueError("只允许取消队列中的等待任务，请刷新队列")
 
     def control(self, data):
         action = data["action"]
@@ -532,9 +561,11 @@ class Console:
                 self.save()
                 self.terminal(slot, task, "下载成果已保留；重启后恢复调度")
                 return
-            if parked is not None:
+            if parked is not None and task in self.state["queue"]:
                 self.state["queue"].remove(task)
             status = "failed"
+            if parked is not None and task["status"] == "cancelling":
+                detail = "用户取消下载完成后等待调度的任务"
             if slot == "download" and task.get("download_first") and code == 0 and not detail:
                 detail = "进程在交接到实验阶段前退出"
             if task["status"] == "cancelling" or self.stopping:
@@ -762,7 +793,7 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                         self.reply(200, {**console.state, "token": token, "cwd": console.cwd,
                                          "samples": [console.samples[-1]] if console.samples else [],
                                          "shutdown_pending": console.shutdown_pending,
-                                         "background_supported": True, "queue_reorder_supported": True, "maintenance_supported": True, "download_resume_supported": True})
+                                         "background_supported": True, "queue_reorder_supported": True, "queue_cancel_supported": True, "maintenance_supported": True, "download_resume_supported": True})
                 elif target.path == "/api/logs":
                     self.reply(200, console.logs(parse_qs(target.query).get("run", [""])[0]))
                 else:
@@ -827,9 +858,12 @@ def main():
         if not isinstance(args.performance_title, str) or not args.performance_title.strip():
             parser.error("性能页标题必须是非空字符串")
         args.performance_title = args.performance_title.strip()
-    for key, env in (("smtp_config", "EXPERIMENT_SMTP_CONFIG"), ("notify_url", "EXPERIMENT_NOTIFY_URL")):
+    for key, env in (("smtp_config", "EXPERIMENT_SMTP_CONFIG"), ("notify_url", "EXPERIMENT_NOTIFY_URL"),
+                     ("notify_source", "EXPERIMENT_NOTIFY_SOURCE"),
+                     ("notify_workspace", "EXPERIMENT_NOTIFY_WORKSPACE")):
         if config.get(key):
             os.environ.setdefault(env, str(config[key]))
+    os.environ.setdefault("EXPERIMENT_NOTIFY_SOURCE", f"{socket.gethostname()}:{args.port}")
     console = Console(args.state_dir.expanduser().resolve(), str(Path(args.cwd).expanduser().resolve()),
                       args.email_to, shlex.split(args.shutdown_command))
     with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(console, args.port, args.title, args.performance_title)) as server:

@@ -220,3 +220,24 @@ queue-experiment 的 agents/openai.yaml 保留仅手动触发策略。
 ### 维护任务保留策略
 
 通过网页勾选或CLI的`--maintenance`显式标记维护任务。最终正常完成后不保留控制台历史、运行日志及性能文件；异常、取消或保存待续跑时保留。只清理控制台自身记录，不删除实验结果或服务数据。标记随续跑和下载交接传递；旧服务需安全重启加载。详见[维护任务说明](docs/maintenance-tasks.md)。
+
+### 多台远端与多个 VS Code 窗口
+
+为每个远端的控制台配置不同的 `notify_source`，例如 `gpu-a`、`gpu-b`。未配置时使用主机名和控制台端口。Windows 端可用 `--routes` 指定 JSON 文件，把远端身份映射到实际 VS Code 窗口标题中唯一的文字片段：
+
+```json
+{
+  "gpu-a": "corevad-a [SSH: gpu-a]",
+  "gpu-b": "corevad-b [SSH: gpu-b]"
+}
+```
+
+```powershell
+py windows_notification_listener.py --routes notification-routes.json
+```
+
+也可在远端配置 `notify_workspace`，直接发送可匹配的标题片段。Windows 本地映射优先；点击通知时仅聚焦唯一匹配的已打开窗口。未指定目标时，仅在有一个 VS Code 窗口时聚焦。部署 Windows 接收端时保留同目录的 `notification_routing.py`，并重启接收器以重新注册点击协议。两个远端可以各用自己的 SSH 反向转发，共用 Windows 监听端口。环境变量 `EXPERIMENT_NOTIFY_SOURCE` 和 `EXPERIMENT_NOTIFY_WORKSPACE` 可覆盖远端配置。
+
+### 取消等待任务
+
+等待队列每项右侧的 × 可将普通、空闲和待下载任务移至“已取消”历史。下载完成后仍在等待调度的暂停进程会先终止，下载产物保留。空闲任务原有“保持停止”操作仍用于保存后手动续跑。接口为 `POST /api/action` 的 `queue_cancel`，参数为任务 `id`。后端更新后需重启以启用。

@@ -31,6 +31,35 @@ class QueueOrderTests(unittest.TestCase):
         self.console.action(dict(action='queue_move', id=id, direction=direction))
     def names(self, key='queue'):
         return [t['name'] for t in self.console.state[key]]
+    def test_cancel_pending_moves_all_queue_classes_to_history(self):
+        ids = [self.submit("main"), self.submit("idle", background=True),
+               self.submit("download", download=True)]
+        for task_id in ids:
+            self.console.action(dict(action="queue_cancel", id=task_id))
+        self.assertFalse(self.console.state["queue"])
+        self.assertFalse(self.console.state["downloads"])
+        state = json.loads(self.console.state_file.read_text())
+        self.assertEqual([t["id"] for t in state["history"]], ids[::-1])
+        self.assertTrue(all(t["status"]=="cancelled" and t["exit_code"] is None
+                            for t in state["history"]))
+
+    def test_cancel_parked_does_not_touch_other_active_download(self):
+        task_id = self.submit("parked", download=True)
+        task = self.console.state["downloads"].pop()
+        task.update(status="waiting", started=time.time(), run_id="a"*32)
+        self.console.state["queue"].append(task)
+        parked = object()
+        self.console.parked[task["run_id"]] = parked
+        other = {"id": "other"}
+        self.console.state["active"]["download"] = other
+        with patch.object(self.console, "stop_group") as stop:
+            self.console.action(dict(action="queue_cancel", id=task_id))
+            stop.assert_called_once_with(parked)
+        self.assertFalse(self.console.state["queue"])
+        self.console.finish("download", task, -15, "", None, time.time())
+        self.assertEqual(self.console.state["history"][0]["status"], "cancelled")
+        self.assertIs(self.console.state["active"]["download"], other)
+
     def test_all_directions_and_boundary_noop(self):
         a,b,c=[self.submit(x) for x in ('a','b','c')]
         self.move(c,'first');self.assertEqual(self.names(),['c','a','b'])

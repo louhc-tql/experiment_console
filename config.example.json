@@ -7,5 +7,7 @@
   "email_to": "",
   "smtp_config": "/absolute/config/path/smtp.json",
   "notify_url": "http://127.0.0.1:48765/notify",
+  "notify_source": "",
+  "notify_workspace": "",
   "shutdown_command": ""
 }

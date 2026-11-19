@@ -19,10 +19,17 @@ def main():
         default=os.environ.get("EXPERIMENT_NOTIFY_URL", "http://127.0.0.1:48765/notify"),
         help="Full notification endpoint URL",
     )
+    parser.add_argument("--source", default=os.environ.get("EXPERIMENT_NOTIFY_SOURCE", ""))
+    parser.add_argument("--workspace", default=os.environ.get("EXPERIMENT_NOTIFY_WORKSPACE", ""))
     args = parser.parse_args()
 
+    body = {"title": args.title, "message": args.message, "status": args.status}
+    if args.source:
+        body["source"] = args.source
+    if args.workspace:
+        body["workspace"] = args.workspace
     payload = json.dumps(
-        {"title": args.title, "message": args.message, "status": args.status},
+        body,
         ensure_ascii=False,
     ).encode("utf-8")
     if len(payload) > 64 * 1024:

@@ -492,7 +492,7 @@ function queueMoveIcon(direction) {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   for (const [key, value] of Object.entries({viewBox:'0 0 16 16',fill:'none',stroke:'currentColor','stroke-width':'1.6','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',focusable:'false'})) svg.setAttribute(key,value);
-  const paths = {first:'M4 2h8 M8 14V5 M4.5 8.5 8 5l3.5 3.5',up:'m4 10 4-4 4 4',down:'m4 6 4 4 4-4',last:'M4 14h8 M8 2v9 M4.5 7.5 8 11l3.5-3.5'};
+  const paths = {cancel:'M4 4l8 8 M12 4l-8 8',first:'M4 2h8 M8 14V5 M4.5 8.5 8 5l3.5 3.5',up:'m4 10 4-4 4 4',down:'m4 6 4 4 4-4',last:'M4 14h8 M8 2v9 M4.5 7.5 8 11l3.5-3.5'};
   const path=document.createElementNS(ns,'path');path.setAttribute('d',paths[direction]);svg.append(path);return svg;
 }
 function orderControls(task, index, length) {
@@ -509,6 +509,16 @@ function orderControls(task, index, length) {
     item.title = label + '：' + (state.queue_reorder_supported === true ? '仅在本组等待任务中移动，不打断当前任务' : '当前后端未加载排序接口，重启控制台后可用');
     group.append(item);
   }
+  const cancel = button('', () => {
+    if (confirm('取消排队任务「' + task.name + '」并移入历史？')) {
+      return action({action:'queue_cancel', id:task.id});
+    }
+  });
+  cancel.append(queueMoveIcon('cancel'));
+  cancel.setAttribute('aria-label','取消排队任务');
+  cancel.title='取消排队任务';
+  cancel.disabled=state.queue_cancel_supported!==true;
+  group.append(cancel);
   return group;
 }
 function queueItems(tasks) {
