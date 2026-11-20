@@ -114,6 +114,7 @@ class Console:
         fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.state_file = directory / "state.json"
         self.lock = threading.RLock()
+        self.event_changed = threading.Condition(self.lock)
         self.stopping = False
         self.shutdown_pending = False
         self.notifying = 0
@@ -141,15 +142,42 @@ class Console:
                     self.state["history"].insert(0, task)
             self.state["active"].clear()
             self.state["paused"] = True
+        if self.state["history"] or self.state_file.exists():
             self.save()
 
     def save(self):
+        # Persist the agent feed in the same replace as task history, before push/email.
+        events = self.state.setdefault("task_events", [])
+        seen = {(event["task_id"], event["ended"]) for event in events}
+        for task in reversed(self.state["history"]):
+            key = (task["id"], task.get("ended"))
+            if key in seen or key[1] is None or task["status"] not in {"completed", "failed", "cancelled"}:
+                continue
+            events.append(dict(event_id=len(events) + 1, task_id=task["id"],
+                               name=task.get("name") or task["id"], status=task["status"], ended=key[1],
+                               exit_code=task.get("exit_code"), run_id=task.get("run_id"),
+                               stderr=task.get("stderr")))
+            seen.add(key)
         temporary = self.state_file.with_suffix(".tmp")
         with temporary.open("w", encoding="utf-8") as stream:
             json.dump(self.state, stream, ensure_ascii=False)
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(self.state_file)
+        with self.event_changed:
+            self.event_changed.notify_all()
+
+    def task_events(self, task_ids, after, wait):
+        deadline = time.monotonic() + wait
+        with self.event_changed:
+            while True:
+                events = [event for event in self.state.get("task_events", [])[after:]
+                          if event["task_id"] in task_ids][:100]
+                remaining = deadline - time.monotonic()
+                if events or remaining <= 0:
+                    return {"events": events, "cursor": events[-1]["event_id"] if events else after}
+                self.event_changed.wait(remaining)
+
 
     def run_dir(self, task):
         return self.directory / "runs" / task["run_id"]
@@ -788,12 +816,35 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                         payload = {"samples": list(console.samples), "interval": SAMPLE_SECONDS,
                                    "retention": HISTORY_SECONDS}
                     self.reply(200, payload)
-                elif target.path == "/api/state":
-                    with console.lock:
-                        self.reply(200, {**console.state, "token": token, "cwd": console.cwd,
-                                         "samples": [console.samples[-1]] if console.samples else [],
-                                         "shutdown_pending": console.shutdown_pending,
-                                         "background_supported": True, "queue_reorder_supported": True, "queue_cancel_supported": True, "maintenance_supported": True, "download_resume_supported": True})
+                elif target.path in {"/api/state", "/api/client"}:
+                    capabilities = {
+                        "token": token, "cwd": console.cwd,
+                        "background_supported": True, "queue_reorder_supported": True,
+                        "queue_cancel_supported": True, "maintenance_supported": True,
+                        "download_resume_supported": True,
+                    }
+                    if target.path == "/api/client" or parse_qs(target.query).get("view") == ["client"]:
+                        self.reply(200, capabilities)
+                    else:
+                        with console.lock:
+                            payload = {key: value for key, value in console.state.items()
+                                       if key != "task_events"}
+                            payload.update(capabilities, shutdown_pending=console.shutdown_pending,
+                                           samples=[console.samples[-1]] if console.samples else [])
+                            self.reply(200, payload)
+                elif target.path == "/api/task-events":
+                    if self.headers.get("X-Console-Token") != token:
+                        self.reply(403, {"error": "无效请求令牌"})
+                        return
+                    query = parse_qs(target.query)
+                    ids = set(query.get("task_id", []))
+                    if not 0 < len(ids) <= 100 or any(len(item) > 64 for item in ids):
+                        raise ValueError("需要 1 至 100 个任务 ID")
+                    after = int(query.get("after", ["0"])[0])
+                    wait = int(query.get("wait", ["0"])[0])
+                    if after < 0 or not 0 <= wait <= 30:
+                        raise ValueError("无效事件游标或等待时间")
+                    self.reply(200, console.task_events(ids, after, wait))
                 elif target.path == "/api/logs":
                     self.reply(200, console.logs(parse_qs(target.query).get("run", [""])[0]))
                 else:

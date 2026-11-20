@@ -20,6 +20,31 @@ python3 task_console.py --cwd /absolute/project/path
 将本机 7862 转发到实验机的 127.0.0.1:7862。控制台有权执行任意 Shell 命令，
 仅向获授权的操作者开放该转发。
 
+## Codex CLI 部署速查
+
+在运行实验的 Linux 主机上执行。在已有安装上更新代码后，等活动任务结束，再使用原配置重启控制台以加载事件接口。保留原来的端口和状态目录。下面以新安装的默认端口 7862 为例。本地已有的 8862 副本应在下列命令中统一替换端口。
+
+1. 按上面的启动步骤启动控制台，或确认已有控制台可访问。
+2. 在 Codex CLI 所在主机、以运行 Codex 的用户执行以下配置。若 Codex 与控制台不在同一台主机，先按启动章节配置端口转发，并在 Codex 主机保留工具检出。
+
+   ```bash
+   python3 configure_codex_notifications.py --port 7862
+   python3 install_skills.py
+   ```
+
+   配置脚本在 Codex 的 `hooks.json` 中安装恢复和新消息钩子。重复执行会更新这两个条目，保留其他钩子。若 CLI 提示钩子尚未受信任，在 `/hooks` 中检查并信任这两个条目。重新启动 CLI 或恢复一个会话以加载配置。
+3. 从 Codex 会话提交一个验证任务。通常入队工具自动读取 `CODEX_THREAD_ID`。如果当前执行环境没有传递该变量，显式传入和恢复钩子 `session_id` 一致的 `--session-id`。未指定会话时使用共享的手动订阅。
+
+   ```bash
+   printf '# task: Agent 通知连通检查\nprintf "ready\\n"\n' |
+     python3 enqueue_experiment.py --port 7862
+   python3 task_events.py --port 7862 --wait 30 TASK_ID
+   ```
+
+   将 `TASK_ID` 替换为入队回执里的 ID。确认返回完成事件后，先保留未确认状态，运行 `codex resume` 恢复同一会话，检查事件是否进入上下文。也可以在同一会话发送一条新消息，验证 UserPromptSubmit 补读。处理后用 `task_events.py --port 7862 TASK_ID --ack EVENT_ID` 确认。如入队使用了显式会话 ID，读取和确认也传相同的 `--session-id`。重复恢复时已确认的事件不会再出现。
+
+遇到事件接口返回 404，检查对应端口的控制台是否已经加载新版。能读取事件但恢复时没有补读，检查端口、会话 ID 和钩子信任状态。钩子每次最多提供 20 条未确认事件，剩余事件可以继续用客户端读取。
+
 ## 可自定义项目
 
 将 config.example.json 复制为 console.local.json，填写配置后启动：
@@ -241,3 +266,26 @@ py windows_notification_listener.py --routes notification-routes.json
 ### 取消等待任务
 
 等待队列每项右侧的 × 可将普通、空闲和待下载任务移至“已取消”历史。下载完成后仍在等待调度的暂停进程会先终止，下载产物保留。空闲任务原有“保持停止”操作仍用于保存后手动续跑。接口为 `POST /api/action` 的 `queue_cancel`，参数为任务 `id`。后端更新后需重启以启用。
+
+### Agent 任务通知
+
+控制台把完成、失败和取消事件与任务历史一起持久化，之后仍按原流程发送 Windows 通知或兜底邮件。Agent 可以自行选择任务 ID、读取事件或等待，使用入队返回的 task_id：
+
+```bash
+python3 task_events.py --port 8862 --wait 30 TASK_ID
+python3 task_events.py --port 8862 --after 123 TASK_ID
+```
+
+首次读取使用游标 0，可以补读已完成任务。客户端在处理完事件后保存返回的 cursor，恢复会话时传回该值。多个 ID 可以一起读取，但应为同一组订阅保存独立游标。等待超时返回空事件列表，不影响实验。每次最多返回 100 条。已持久化的事件在控制台重启后仍可读取，与远端通知的投递结果无关。
+
+接口为 GET /api/task-events，接受重复的 task_id 参数、after 和 0–30 秒的 wait，要求 X-Console-Token。现有本地 CLI 可处理在线等待；Codex 恢复钩子可以调用同一客户端补读。
+
+入队工具默认在本地按控制台端口和任务 ID 登记订阅。使用 `--no-subscribe` 可跳过登记，例如 `python3 enqueue_experiment.py --port 8862 --no-subscribe < launch-block.txt`。单任务读取默认沿用该订阅游标。处理完事件后，运行 `python3 task_events.py --port 8862 TASK_ID --ack CURSOR` 确认进度。登记失败会提示，但任务仍已入队，提交回执照常返回。
+
+已有任务也可通过 `python3 task_events.py --port 8862 --subscribe TASK_ID` 登记到当前会话。重复登记保留已确认游标。若多个实验需要分别确认，按任务保存各自的事件 ID。
+
+等待中的 agent 可以重复执行 `--wait 30`。每个端口的令牌保存在当前用户的 `~/.cache/experiment-console/token-端口`（权限 600），供不同 CLI 和钩子进程复用。首次使用或控制台重启导致 403 时才重新读取状态获取令牌。会话恢复或收到用户消息时，钩子补读尚未确认的终态事件；已停止的 agent 需等到下次恢复才会处理。核验产物、记录结果或失败原因后再确认。
+
+入队客户端使用 `GET /api/state?view=client` 获取令牌及能力标记。新版控制台对此视图只返回固定大小的元数据。旧版控制台兼容该查询参数并返回完整状态，升级重启后即可减少传输。
+
+通知客户端直接调用 `/api/task-events`。入队时缓存端口对应的令牌。缓存缺失或令牌被拒绝时，通知客户端通过 `/api/client` 取得令牌，全程无需读取 `/api/state`。冷缓存和令牌更新需要控制台加载新版接口。

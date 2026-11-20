@@ -2,10 +2,13 @@
 """Submit one console launch block from stdin and print its receipt."""
 import argparse
 import json
+import os
 import re
 import sys
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+from task_events import cache_token, subscribe
 
 METADATA = re.compile(r"^\s*#\s*(task|cwd|stderr)\s*[:：=]\s*(.*)$", re.I)
 FIELDS = {"task": "name", "cwd": "cwd", "stderr": "stderr"}
@@ -34,6 +37,9 @@ def main():
                         help="仅空闲时运行，普通任务到来时经保存协议让出主槽")
     parser.add_argument("--maintenance", action="store_true",
                         help="维护任务：成功后清理控制台记录，异常时保留")
+    parser.add_argument("--no-subscribe", action="store_true", help="不登记本地任务通知订阅")
+    parser.add_argument("--session-id", default=os.environ.get("CODEX_THREAD_ID"),
+                        help="隔离订阅游标，默认读取 CODEX_THREAD_ID")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("端口必须在 1 到 65535 之间")
@@ -47,7 +53,7 @@ def main():
     payload["background"] = args.background
     payload["maintenance"] = args.maintenance
     try:
-        with urlopen(base + "/api/state", timeout=5) as response:
+        with urlopen(base + "/api/state?view=client", timeout=5) as response:
             state = json.load(response)
             token = state["token"]
             if args.maintenance and state.get("maintenance_supported") is not True:
@@ -77,6 +83,15 @@ def main():
         print(f"提交结果未知，请在控制台核对后再重试：{error}", file=sys.stderr)
         return 1
 
+    if not args.no_subscribe and receipt.get("task_id"):
+        try:
+            cache_token(args.port, token)
+        except OSError as error:
+            print(f"任务已入队，令牌缓存写入失败：{error}", file=sys.stderr)
+        try:
+            subscribe(args.port, receipt["task_id"], args.session_id)
+        except (OSError, ValueError) as error:
+            print(f"任务已入队，订阅登记失败：{error}", file=sys.stderr)
     print(json.dumps(receipt, ensure_ascii=False))
     return 0
 
