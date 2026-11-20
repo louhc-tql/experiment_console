@@ -249,6 +249,15 @@ class Console:
                 raise ValueError("服务正在停止")
             if action == "submit":
                 task_id = self.submit(data)
+            elif action == "delete_history":
+                ids = data.get("ids")
+                if not isinstance(ids, list) or not ids or not all(isinstance(item, str) for item in ids):
+                    raise ValueError("请选择要删除的历史记录")
+                selected = set(ids)
+                history = self.state["history"]
+                if not selected <= {task["id"] for task in history}:
+                    raise ValueError("部分任务已不在历史记录中，请刷新后重试")
+                self.state["history"] = [task for task in history if task["id"] not in selected]
             elif action == "set_maintenance":
                 value = validate_maintenance(data.get("value"))
                 tasks = [*self.state["queue"], *self.state["downloads"], *self.state["active"].values()]
