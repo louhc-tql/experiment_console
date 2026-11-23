@@ -8,6 +8,7 @@ import sys
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from notification_routing import codex_thread_uri
 from task_events import cache_token, subscribe
 
 METADATA = re.compile(r"^\s*#\s*(task|cwd|stderr)\s*[:：=]\s*(.*)$", re.I)
@@ -40,11 +41,21 @@ def main():
     parser.add_argument("--no-subscribe", action="store_true", help="不登记本地任务通知订阅")
     parser.add_argument("--session-id", default=os.environ.get("CODEX_THREAD_ID"),
                         help="隔离订阅游标，默认读取 CODEX_THREAD_ID")
+    parser.add_argument("--codex-thread-id", help="Windows Codex Desktop 通知按钮的目标会话 ID")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("端口必须在 1 到 65535 之间")
     try:
         payload = parse_block(sys.stdin.read())
+        thread_id = args.codex_thread_id or os.environ.get("CODEX_THREAD_ID")
+        if thread_id:
+            try:
+                codex_thread_uri(thread_id)
+            except ValueError:
+                if args.codex_thread_id:
+                    raise
+            else:
+                payload["codex_thread_id"] = thread_id
     except ValueError as error:
         parser.error(str(error))
 

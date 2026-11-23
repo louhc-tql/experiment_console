@@ -117,16 +117,41 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b28;padding:12px 
 .controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:14px 0}
 .controls label{margin-left:auto}dialog{width:min(800px,95vw);background:#131d2a;border:1px solid #36495f;color:inherit}
 canvas{width:100%;height:230px}
+#settings-dialog{width:min(440px,90vw);padding:18px;border-radius:10px}
+#settings-dialog::backdrop{background:#050b14aa}
+#settings-form{display:grid;gap:12px}
+.settings-field{display:grid;grid-template-columns:7em minmax(0,1fr);align-items:center;gap:12px}
+.settings-field input{width:100%;min-width:0}
+.settings-toggle{display:flex;align-items:center;gap:8px}
+.settings-toggle input[type="checkbox"]{margin:0;flex:none}
+@media(max-width:420px){.settings-field{grid-template-columns:1fr;gap:6px}}
+#settings-status{margin:0}
+.settings-actions{display:flex;justify-content:flex-end;gap:8px}
 @media(max-width:850px){.runtime{margin-left:0;width:100%;font-size:28px}.task-heading{gap:10px}.queue-heading{gap:10px}h2{font-size:19px}main,.fields,header{grid-template-columns:1fr}#history{max-height:32vh}.header-status{justify-self:start;justify-content:flex-start}#performance{flex-wrap:wrap}}
 </style>
 <header>
-  <strong>{{CONSOLE_TITLE}}</strong>
+  <strong id="console-title">{{CONSOLE_TITLE}}</strong>
   <div id="performance"><div id="metrics">正在采样…</div><a id="show-chart" href="/performance" target="_blank" rel="noopener">历史曲线 ↗</a></div>
   <div class="header-status">
-    <label><input type="checkbox" id="auto"> 自动关机</label>
+    <button type="button" id="open-settings" disabled>设置</button>
     <span id="connection" data-status="connecting" role="status">正在连接</span>
   </div>
 </header>
+<dialog id="settings-dialog" aria-labelledby="settings-title">
+  <form id="settings-form">
+    <h2 id="settings-title">控制台设置</h2>
+    <label class="settings-field"><span>控制台标题</span><input type="text" name="title" maxlength="200" required></label>
+    <label class="settings-field"><span>远程名称</span><input type="text" name="notify_source" maxlength="200"></label>
+    <label class="settings-toggle"><input type="checkbox" name="auto_shutdown"> 启用自动关机</label>
+    <label class="settings-field"><span>自动关机命令</span><input type="text" name="shutdown_command" maxlength="4096"></label>
+    <label class="settings-toggle"><input type="checkbox" name="clear_notifications_on_ack"> Agent 确认后清除 Windows 通知</label>
+    <p id="settings-status" role="status"></p>
+    <div class="settings-actions">
+      <button type="button" id="cancel-settings">取消</button>
+      <button type="submit" class="primary">保存</button>
+    </div>
+  </form>
+</dialog>
 <main>
   <section><div class="history-heading"><h2 id="history-title">已退出任务</h2>
     <div class="history-controls" id="history-controls" hidden>
@@ -657,6 +682,10 @@ function queueItems(tasks) {
 function render() {
   const {history, downloads, active: running, queue, paused, samples} = state;
   $('history-title').textContent = '已退出任务 ' + history.length + ' 项';
+  const historyEdit = $('history-edit');
+  historyEdit.disabled = state.history_delete_supported !== true;
+  historyEdit.title = historyEdit.disabled ? '控制台后端尚未加载批量删除接口，请在任务结束后重启控制台' : '';
+
   const backgroundSupported = state.background_supported === true;
   $('background-section').hidden = !backgroundSupported;
   form.elements.background.disabled = !backgroundSupported;
@@ -688,7 +717,11 @@ function render() {
     return card;
   }) : [node('p', running.main?.background ? '空闲任务正在上方运行' : '暂无等待中的空闲任务', 'muted')]));
   $('pause-queue').disabled = paused; $('resume-queue').disabled = !paused;
-  $('auto').checked = state.auto_shutdown;
+  if (typeof state.title === 'string') {
+    document.title = state.title;
+    $('console-title').textContent = state.title;
+  }
+  $('open-settings').disabled = state.settings_supported !== true;
   $('connection').dataset.status = 'connected';
   $('connection').textContent = state.shutdown_pending ? '已连接 · 正在处理关机' : '已连接 · ' + (paused ? '队列已暂停' : '队列就绪');
   if (!cwdSet) { form.elements.cwd.value = state.cwd; cwdSet = true; }
@@ -725,7 +758,51 @@ async function refresh() {
 }
 $('pause-queue').onclick = () => action({action:'queue_pause',value:true}).catch(report);
 $('resume-queue').onclick = () => action({action:'queue_pause',value:false}).catch(report);
-$('auto').onchange = () => action({action:'auto_shutdown',value:$('auto').checked}).catch(report);
+const settingsDialog = $('settings-dialog');
+const settingsForm = $('settings-form');
+const settingsFields = settingsForm.elements;
+$('open-settings').onclick = async () => {
+  try {
+    const settings = await json('/api/settings', {headers:{'X-Console-Token':state.token}});
+    settingsFields.title.value = settings.title ?? document.title;
+    settingsFields.notify_source.value = settings.notify_source;
+    settingsFields.shutdown_command.value = settings.shutdown_command;
+    settingsFields.auto_shutdown.checked = settings.auto_shutdown;
+    settingsFields.clear_notifications_on_ack.checked = settings.clear_notifications_on_ack;
+    $('settings-status').textContent = '';
+    if (!settingsDialog.open) settingsDialog.showModal();
+  } catch (error) { report(error); }
+};
+$('cancel-settings').onclick = () => settingsDialog.close();
+settingsForm.onsubmit = async event => {
+  event.preventDefault();
+  const submit = settingsForm.querySelector('[type=submit]');
+  if (submit.disabled) return;
+  const settings = {
+    title: settingsFields.title.value,
+    notify_source: settingsFields.notify_source.value,
+    shutdown_command: settingsFields.shutdown_command.value,
+    auto_shutdown: settingsFields.auto_shutdown.checked,
+    clear_notifications_on_ack: settingsFields.clear_notifications_on_ack.checked
+  };
+  submit.disabled = true;
+  $('cancel-settings').disabled = true;
+  $('settings-status').textContent = '正在保存…';
+  try {
+    await json('/api/action', {method:'POST', headers:{
+      'Content-Type':'application/json', 'X-Console-Token':state.token
+    }, body:JSON.stringify({action:'save_settings', settings})});
+    document.title = settings.title.trim();
+    $('console-title').textContent = document.title;
+    settingsDialog.close();
+    await refresh();
+  } catch (error) {
+    $('settings-status').textContent = error.message;
+  } finally {
+    submit.disabled = false;
+    $('cancel-settings').disabled = false;
+  }
+};
 function parseBlock(text) {
   const values = {}, fields = {task:'name', cwd:'cwd', stderr:'stderr'};
   const lines = text.split(/\r?\n/);

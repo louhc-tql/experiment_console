@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class TaskEventClientTest(unittest.TestCase):
     def test_process_cache_rotation_and_session_ack(self):
         client_reads = []
+        acknowledgements = []
         token = ['first']
         event = dict(task_id='job', event_id=3, status='completed')
 
@@ -37,6 +38,15 @@ class TaskEventClientTest(unittest.TestCase):
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(json.dumps(value).encode())
+
+            def do_POST(self):
+                if self.path != '/api/task-events/ack' or self.headers.get('X-Console-Token') != token[0]:
+                    self.send_error(403)
+                    return
+                acknowledgements.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"ok": true}')
 
             def log_message(self, *args):
                 pass
@@ -65,6 +75,7 @@ class TaskEventClientTest(unittest.TestCase):
                 self.assertEqual(len(client_reads), 2)
                 self.assertEqual((Path(home) / '.cache/experiment-console' / ('token-' + port)).stat().st_mode & 0o777, 0o600)
                 run('task_events.py', 'job', '--ack', '3')
+                self.assertEqual(acknowledgements, [{'task_id': 'job', 'cursor': 3}])
                 self.assertEqual(json.loads(run('task_events.py', '--subscribe', 'job'))['events'], [])
                 self.assertEqual(run(hook, payload='{"session_id":"session"}'), '')
             finally:

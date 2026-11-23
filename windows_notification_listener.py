@@ -3,24 +3,31 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import re
+import subprocess
+import xml.etree.ElementTree as ET
 import ctypes
 import json
 import os
 import sys
+import time
+from uuid import uuid4
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 if os.name == "nt":
     import winreg
 
-from notification_routing import focus_selector, focus_uri, matching_window
+from notification_routing import codex_thread_uri, focus_selector, focus_uri, matching_window
 
 DEFAULT_PORT = 48765
 MAX_BODY_BYTES = 64 * 1024
 FOCUS_PROTOCOL = "lrad-vscode-focus"
+CODEX_FOCUS_PROTOCOL = "lrad-codex-focus"
 
 
-def _focus_existing_vscode(selector: str) -> bool:
+def _focus_existing_window(selector: str, executable: str) -> bool:
     if os.name != "nt":
         return False
 
@@ -63,7 +70,7 @@ def _focus_existing_vscode(selector: str) -> bool:
             path_buffer = ctypes.create_unicode_buffer(size.value)
             if kernel32.QueryFullProcessImageNameW(
                 process, 0, path_buffer, ctypes.byref(size)
-            ) and Path(path_buffer.value).name.lower() == "code.exe":
+            ) and Path(path_buffer.value).name.lower() == executable:
                 length = user32.GetWindowTextLengthW(hwnd)
                 if length:
                     title = ctypes.create_unicode_buffer(length + 1)
@@ -82,16 +89,16 @@ def _focus_existing_vscode(selector: str) -> bool:
     return bool(user32.SetForegroundWindow(hwnd))
 
 
-def _register_focus_protocol() -> None:
+def _register_focus_protocol(protocol=FOCUS_PROTOCOL, flag="--focus-vscode") -> None:
     if os.name != "nt":
         return
     pythonw = Path(sys.executable).with_name("pythonw.exe")
     launcher = pythonw if pythonw.exists() else Path(sys.executable)
     script = Path(__file__).resolve()
-    command = f'"{launcher}" "{script}" --focus-vscode "%1"'
-    protocol_key = rf"Software\Classes\{FOCUS_PROTOCOL}"
+    command = f'"{launcher}" "{script}" {flag} "%1"'
+    protocol_key = rf"Software\Classes\{protocol}"
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, protocol_key) as key:
-        winreg.SetValueEx(key, None, 0, winreg.REG_SZ, "URL:LRAD VS Code Focus")
+        winreg.SetValueEx(key, None, 0, winreg.REG_SZ, "URL:LRAD Window Focus")
         winreg.SetValueEx(key, "URL Protocol", 0, winreg.REG_SZ, "")
     with winreg.CreateKey(
         winreg.HKEY_CURRENT_USER, protocol_key + r"\shell\open\command"
@@ -99,24 +106,55 @@ def _register_focus_protocol() -> None:
         winreg.SetValueEx(key, None, 0, winreg.REG_SZ, command)
 
 
-def _windows_toast(title: str, message: str, workspace: str) -> None:
-    import winotify
-    # Keep the reminder visible until dismissed.
-    winotify.TEMPLATE = winotify.TEMPLATE.replace(
-        '<toast {launch} duration="{duration}">',
-        '<toast {launch} duration="{duration}" scenario="reminder">',
+APP_ID = "LRAD Experiment Monitor"
+TOAST_GROUP = "experiments"
+
+
+def _powershell(script):
+    encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, timeout=4, creationflags=subprocess.CREATE_NO_WINDOW,
     )
-    toast = winotify.Notification(
-        app_id="LRAD Experiment Monitor",
-        title=title,
-        msg=message,
-        duration="long",
-        launch=focus_uri(FOCUS_PROTOCOL, workspace),
-    )
-    toast.actions.append(
-        '<action activationType="system" arguments="dismiss" content="关闭" />'
-    )
-    toast.show()
+    if result.returncode:
+        error = result.stderr.decode(errors="replace").strip()
+        raise RuntimeError(error[-1200:] or f"PowerShell exited with code {result.returncode}")
+
+
+def _windows_toast(title, message, workspace, codex_uri, notification_id):
+    vscode_uri = focus_uri(FOCUS_PROTOCOL, workspace)
+    root = ET.Element("toast", activationType="protocol", launch=vscode_uri,
+                      duration="long", scenario="reminder")
+    binding = ET.SubElement(ET.SubElement(root, "visual"), "binding", template="ToastGeneric")
+    for text in (title, message):
+        ET.SubElement(binding, "text").text = text
+    actions = ET.SubElement(root, "actions")
+    if codex_uri:
+        ET.SubElement(actions, "action", activationType="protocol", content="打开 Codex",
+                      arguments=focus_uri(CODEX_FOCUS_PROTOCOL, codex_uri.rsplit("/", 1)[-1]))
+    ET.SubElement(actions, "action", activationType="protocol", content="切到 VS Code", arguments=vscode_uri)
+    ET.SubElement(actions, "action", activationType="system", content="关闭", arguments="dismiss")
+    xml = base64.b64encode(ET.tostring(root, encoding="utf-8")).decode("ascii")
+    _powershell(f"""
+$ErrorActionPreference = 'Stop'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null
+[Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime] | Out-Null
+$doc = New-Object Windows.Data.Xml.Dom.XmlDocument
+$doc.LoadXml([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{xml}')))
+$toast = [Windows.UI.Notifications.ToastNotification]::new($doc)
+$toast.Tag = '{notification_id}'
+$toast.Group = '{TOAST_GROUP}'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{APP_ID}').Show($toast)
+""")
+
+
+def _remove_toast(notification_id):
+    _powershell(f"""
+$ErrorActionPreference = 'Stop'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null
+[Windows.UI.Notifications.ToastNotificationManager]::History.Remove('{notification_id}', '{TOAST_GROUP}', '{APP_ID}')
+""")
 
 
 def route_text(value):
@@ -155,20 +193,33 @@ def make_handler(token: str | None, console_only: bool, routes=None):
                 if length <= 0 or length > MAX_BODY_BYTES:
                     raise ValueError("invalid request size")
                 payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if payload.get("action") == "clear":
+                    notification_id = payload.get("notification_id")
+                    if not isinstance(notification_id, str) or not re.fullmatch(r"[a-f0-9]{16}", notification_id):
+                        raise ValueError("Invalid notification ID")
+                    if not console_only:
+                        _remove_toast(notification_id)
+                    self._reply(200, {"ok": True})
+                    return
+                notification_id = payload.get("notification_id", uuid4().hex[:16])
+                if not isinstance(notification_id, str) or not re.fullmatch(r"[a-f0-9]{16}", notification_id):
+                    raise ValueError("Invalid notification ID")
                 title = str(payload["title"])[:200]
                 message = str(payload["message"])[:2000]
                 status = str(payload.get("status", "info"))
                 prefix = {"completed": "✓", "failed": "✗", "interrupted": "!"}.get(status, "i")
                 source = route_text(payload.get("source", ""))
                 workspace = routes.get(source) or route_text(payload.get("workspace", ""))
+                thread_id = payload.get("codex_thread_id")
+                codex_uri = codex_thread_uri(thread_id) if thread_id else ""
                 if source:
                     title = f"[{source}] {title}"[:200]
                 print(f"[{status}] {title}: {message}", flush=True)
                 if not console_only:
                     if os.name != "nt":
                         raise RuntimeError("Windows Toast requires Windows; use --console-only for testing")
-                    _windows_toast(f"{prefix} {title}", message, workspace)
-                self._reply(200, {"ok": True})
+                    _windows_toast(f"{prefix} {title}", message, workspace, codex_uri, notification_id)
+                self._reply(200, {"ok": True, "notification_id": notification_id})
             except Exception as error:
                 print(f"notification error: {error}", file=sys.stderr, flush=True)
                 self._reply(400, {"ok": False, "error": str(error)})
@@ -185,6 +236,7 @@ def main() -> None:
     parser.add_argument("--console-only", action="store_true")
     parser.add_argument("--routes", type=Path, help="JSON mapping from source ID to unique VS Code window title text")
     parser.add_argument("--focus-vscode", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--focus-codex", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("activation_uri", nargs="?", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.focus_vscode:
@@ -192,7 +244,21 @@ def main() -> None:
             selector = focus_selector(FOCUS_PROTOCOL, args.activation_uri)
         except ValueError:
             return
-        _focus_existing_vscode(selector)
+        _focus_existing_window(selector, "code.exe")
+        return
+    if args.focus_codex:
+        if os.name != "nt":
+            return
+        try:
+            thread_id = focus_selector(CODEX_FOCUS_PROTOCOL, args.activation_uri)
+            os.startfile(codex_thread_uri(thread_id))
+        except (ValueError, OSError):
+            return
+        # A cold launch can take longer than a focus request against an open app.
+        for _ in range(15):
+            if _focus_existing_window("", "codex.exe"):
+                break
+            time.sleep(0.2)
         return
     routes = {}
     if args.routes:
@@ -206,6 +272,7 @@ def main() -> None:
         except (OSError, ValueError) as error:
             parser.error(str(error))
     _register_focus_protocol()
+    _register_focus_protocol(CODEX_FOCUS_PROTOCOL, "--focus-codex")
     token = os.environ.get("EXPERIMENT_NOTIFY_TOKEN")
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(token, args.console_only, routes))
     print(f"Listening on http://127.0.0.1:{args.port}; Ctrl+C to stop", flush=True)

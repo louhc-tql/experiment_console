@@ -55,7 +55,7 @@ python3 task_console.py --config console.local.json
 SMTP 配置文件包含 `sender` 和 `authorization_code`，格式见 smtp.example.json。
 通知工具单独运行时可用 `--url` 覆盖接收地址。控制台调用通知工具时使用上述配置。
 
-网页中可切换自动关机开关，其默认值为关闭，设置会持久化。
+网页右上角的「设置」可编辑控制台标题、远程通知名称、自动关机开关及命令，以及 Agent ACK 后清除 Windows 通知的开关。点「保存」后立即生效，并写入启动时指定的 JSON 配置文件。未指定配置文件时，写入状态目录下的 `settings.json`，下次启动自动加载。自动关机默认关闭，ACK 清除默认开启。关闭清除期间会保留待清除状态，重新启用后可继续尝试。
 `shutdown_command` 为空时不执行关机，可设置为 `sh /absolute/path/stop.sh`。
 命令按 Shell 引号规则拆成参数直接执行，管道或重定向写入部署脚本。
 关机触发条件见「通知与邮件」。
@@ -165,7 +165,7 @@ send_notification.py 使用 EXPERIMENT_NOTIFY_URL，默认向
 http://127.0.0.1:48765/notify POST title、message 和 status。
 EXPERIMENT_NOTIFY_TOKEN 可设置 X-Notify-Token 头。
 
-Windows 端运行 windows_notification_listener.py，需安装 winotify，
+Windows 端运行 windows_notification_listener.py，使用系统 PowerShell，
 它只监听 Windows 回环地址。使用 SSH 反向转发将实验机 48765 连接至 Windows 接收端。
 接收端支持 /health、提醒式 Toast 和点击聚焦 VS Code。
 
@@ -217,7 +217,7 @@ runs/<run_id>/ 保存 stdout、stderr、网页过滤日志、性能采样和脚�
 ```
 
 ```powershell
-py windows_notification_listener.py --routes notification-routes.json
+python windows_notification_listener.py --routes notification-routes.json
 ```
 
 也可在远端配置 `notify_workspace`，直接发送可匹配的标题片段。Windows 本地映射优先；点击通知时仅聚焦唯一匹配的已打开窗口。未指定目标时，仅在有一个 VS Code 窗口时聚焦。部署 Windows 接收端时保留同目录的 `notification_routing.py`，并重启接收器以重新注册点击协议。两个远端可以各用自己的 SSH 反向转发，共用 Windows 监听端口。环境变量 `EXPERIMENT_NOTIFY_SOURCE` 和 `EXPERIMENT_NOTIFY_WORKSPACE` 可覆盖远端配置。
@@ -295,3 +295,11 @@ python3 task_events.py --port 7862 --after 123 TASK_ID
 入队客户端使用 `GET /api/state?view=client` 获取令牌及能力标记。新版控制台对此视图只返回固定大小的元数据。旧版控制台兼容该查询参数并返回完整状态，升级重启后即可减少传输。
 
 通知客户端直接调用 `/api/task-events`。入队时缓存端口对应的令牌。缓存缺失或令牌被拒绝时，通知客户端通过 `/api/client` 取得令牌，全程无需读取 `/api/state`。冷缓存和令牌更新需要控制台加载新版接口。
+
+#### Windows 通知操作
+
+新版 Windows 接收端在通知中提供「切到 VS Code」。任务携带 Codex 会话 ID 时，还会显示「打开 Codex」。入队工具默认从 `CODEX_THREAD_ID` 获取目标，也可用 `--codex-thread-id THREAD_ID` 指定 Windows 桌面应用能打开的会话。此参数独立于 Agent 订阅使用的 `--session-id`。
+
+更新控制台及 Windows 接收端后，分别重启两者。可在 Windows 接收端所在网络环境用 `send_notification.py --codex-thread-id THREAD_ID "操作验证" "请分别检查通知按钮"` 发送测试通知。Codex 按钮调用固定的 `codex://threads/<thread-id>` 链接。通过 SSH 打开的远端会话应在目标 Windows 客户端验证匹配。
+
+Agent 确认事件后，控制台尝试通过同一 Windows 接收器清除关联的 Toast。首次确认即可触发清除，各会话的读取游标独立。清除失败会有限重试，最多六次。升级时需同时更新并重启控制台和 Windows 接收器，旧通知没有可清除的关联 ID。

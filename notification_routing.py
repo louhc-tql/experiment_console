@@ -48,3 +48,12 @@ def matching_window(windows, selector):
     else:
         matches = [handle for handle, title in windows if needle in title.casefold()]
     return matches[0] if len(matches) == 1 else None
+
+
+def codex_thread_uri(thread_id):
+    """Construct only a link to a specific Codex thread."""
+    if not isinstance(thread_id, str) or not re.fullmatch(
+        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", thread_id
+    ):
+        raise ValueError("Invalid Codex thread ID")
+    return "codex://threads/" + thread_id

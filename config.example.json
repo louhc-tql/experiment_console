@@ -9,5 +9,7 @@
   "notify_url": "http://127.0.0.1:48765/notify",
   "notify_source": "",
   "notify_workspace": "",
-  "shutdown_command": ""
+  "shutdown_command": "",
+  "auto_shutdown": false,
+  "clear_notifications_on_ack": true
 }

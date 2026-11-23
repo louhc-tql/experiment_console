@@ -16,11 +16,14 @@ import socket
 import shlex
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
+from send_notification import notification_request
+from notification_routing import codex_thread_uri
 from background_policy import next_main_index, resume_task, should_yield, validate_background
 from queue_order import move_pending
 from maintenance_policy import validate_maintenance, remember_run, purge_runs
@@ -109,6 +112,10 @@ class Console:
         self.cwd = cwd
         self.recipient = recipient
         self.shutdown_command = list(shutdown_command)
+        self.settings_file = directory / "settings.json"
+        self.notify_source = os.environ.get("EXPERIMENT_NOTIFY_SOURCE", "")
+        self.clear_on_ack = True
+        self.title = None
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.lease = (directory / "lock").open("a")
         fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -144,6 +151,55 @@ class Console:
             self.state["paused"] = True
         if self.state["history"] or self.state_file.exists():
             self.save()
+
+    def web_settings(self):
+        return {
+            "title": self.title or "任务控制台",
+            "notify_source": self.notify_source,
+            "auto_shutdown": self.state["auto_shutdown"],
+            "shutdown_command": shlex.join(self.shutdown_command),
+            "clear_notifications_on_ack": self.clear_on_ack,
+        }
+
+    def apply_settings(self, values, persist=False):
+        if not isinstance(values, dict):
+            raise ValueError("设置必须是 JSON 对象")
+        current = self.web_settings()
+        current.update({key: values[key] for key in current if key in values})
+        title = current["title"]
+        if not isinstance(title, str) or not title.strip() or len(title) > 200 or not title.isprintable():
+            raise ValueError("控制台标题须为不超过 200 字符的非空单行文本")
+        current["title"] = title.strip()
+        source = current["notify_source"]
+        command = current["shutdown_command"]
+        if not isinstance(source, str) or len(source) > 200 or (source and not source.isprintable()):
+            raise ValueError("远程名称须为不超过 200 字符的单行文本")
+        if not isinstance(command, str) or len(command) > 4096 or "\x00" in command:
+            raise ValueError("无效关机命令")
+        argv = shlex.split(command)
+        for key in ("auto_shutdown", "clear_notifications_on_ack"):
+            if type(current[key]) is not bool:
+                raise ValueError("开关设置必须是布尔值")
+        if persist:
+            config = json.loads(self.settings_file.read_text(encoding="utf-8")) if self.settings_file.exists() else {}
+            config.update(current)
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.settings_file.parent,
+                                             delete=False) as stream:
+                temp = Path(stream.name)
+                try:
+                    json.dump(config, stream, ensure_ascii=False, indent=2)
+                    stream.write("\n")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                    temp.replace(self.settings_file)
+                finally:
+                    if temp.exists():
+                        temp.unlink()
+        self.title = current["title"]
+        self.notify_source = source
+        self.shutdown_command = argv
+        self.state["auto_shutdown"] = current["auto_shutdown"]
+        self.clear_on_ack = current["clear_notifications_on_ack"]
 
     def save(self):
         # Persist the agent feed in the same replace as task history, before push/email.
@@ -231,6 +287,10 @@ class Console:
             "download_first": any(DOWNLOAD_START.fullmatch(line) for line in command.splitlines()),
             "pause_on_failure": bool(data.get("pause_on_failure")),
         }
+        thread_id = data.get("codex_thread_id")
+        if thread_id:
+            codex_thread_uri(thread_id)
+            task["codex_thread_id"] = thread_id
         task["maintenance"] = validate_maintenance(data.get("maintenance", False))
         task["background"] = validate_background(data.get("background", False), task["download_first"])
         self.enqueue(task)
@@ -273,7 +333,10 @@ class Console:
             elif action == "queue_pause":
                 self.state["paused"] = bool(data["value"])
             elif action == "auto_shutdown":
-                self.state["auto_shutdown"] = bool(data["value"])
+                self.apply_settings({"auto_shutdown": data["value"]}, persist=True)
+            elif action == "save_settings":
+                self.apply_settings(data["settings"], persist=True)
+                return None
             elif action == "set_background":
                 tasks = [*self.state["queue"], *self.state["active"].values(), *self.state["history"]]
                 task = next((item for item in tasks if item["id"] == data.get("id")), None)
@@ -678,15 +741,79 @@ class Console:
             ))
         )
 
+    def acknowledge_task_event(self, task_id, cursor):
+        if not isinstance(task_id, str) or type(cursor) is not int or cursor < 0:
+            raise ValueError("无效任务事件确认")
+        with self.lock:
+            events = self.state.get("task_events", [])
+            if cursor and (cursor > len(events) or events[cursor - 1]["task_id"] != task_id):
+                raise ValueError("事件游标不属于此任务")
+            changed = False
+            for event in events[:cursor]:
+                if event["task_id"] == task_id and not event.get("acknowledged"):
+                    event["acknowledged"] = True
+                    changed = True
+            if changed:
+                self.save()
+
+    def clear_acknowledged_notifications(self):
+        while not self.stopping:
+            with self.lock:
+                pending = [
+                    (event, event["notification_id"])
+                    for event in self.state.get("task_events", [])
+                    if self.clear_on_ack and event.get("acknowledged") and event.get("notification_id")
+                    and not event.get("notification_cleared")
+                    and event.get("notification_clear_attempts", 0) < 6
+                    and event.get("notification_retry_at", 0) <= time.time()
+                ]
+            for event, notification_id in pending:
+                with self.lock:
+                    if self.stopping or not self.clear_on_ack:
+                        break
+                try:
+                    notification_request(dict(action="clear", notification_id=notification_id))
+                    cleared = True
+                except (OSError, ValueError):
+                    cleared = False
+                with self.lock:
+                    event["notification_cleared"] = cleared
+                    attempts = event.get("notification_clear_attempts", 0) + 1
+                    event["notification_clear_attempts"] = attempts
+                    event["notification_retry_at"] = time.time() + min(300, 5 * 2 ** attempts)
+                    self.save()
+            time.sleep(2)
+
     def notify(self, task):
         status = task["status"]
         title = f"{LABELS[status]} · {task['name']}"[:200]
         elapsed = int(task["ended"] - task["started"])
         message = f"退出码：{task['exit_code']}\n耗时：{elapsed} 秒\n{task['detail']}"
-        accepted = self.call_tool(
-            [sys.executable, str(TOOLS / "send_notification.py"), "--status",
-             "interrupted" if status == "cancelled" else status, "--", title, message], 8,
-        )
+        with self.lock:
+            event = next((entry for entry in reversed(self.state.get("task_events", []))
+                          if entry["task_id"] == task["id"] and entry["ended"] == task["ended"]), None)
+        body = dict(title=title, message=message, status="interrupted" if status == "cancelled" else status)
+        if self.notify_source:
+            body["source"] = self.notify_source
+        workspace = os.environ.get("EXPERIMENT_NOTIFY_WORKSPACE")
+        if workspace:
+            body["workspace"] = workspace
+        if task.get("codex_thread_id"):
+            body["codex_thread_id"] = task["codex_thread_id"]
+        if event is not None:
+            body["notification_id"] = uuid4().hex[:16]
+        try:
+            receipt = notification_request(body)
+            accepted = True
+        except (OSError, ValueError) as error:
+            print(f"Windows 通知投递失败：{error}", file=sys.stderr, flush=True)
+            accepted = False
+        else:
+            notification_id = receipt.get("notification_id")
+            if event is not None and notification_id == body["notification_id"]:
+                with self.lock:
+                    event["notification_id"] = notification_id
+                    self.save()
         ended_at = datetime.fromtimestamp(task["ended"]).time()
         if accepted or daytime(9, 20) <= ended_at <= daytime(18, 30):
             return
@@ -694,6 +821,7 @@ class Console:
             shutdown = self.can_shutdown(task)
             if shutdown:
                 self.shutdown_pending = True
+            shutdown_command = list(self.shutdown_command)
             count = len(self.state["queue"])
         try:
             message += f"\n后续待执行任务：{count} 项"
@@ -705,7 +833,7 @@ class Console:
             else:
                 print("未配置兜底邮件收件人", file=sys.stderr, flush=True)
             if shutdown:
-                self.call_tool(self.shutdown_command, 120)
+                self.call_tool(shutdown_command, 120)
         finally:
             if shutdown:
                 with self.lock:
@@ -793,7 +921,6 @@ class Console:
 
 
 def handler_for(console, port, title="任务控制台", performance_title=None):
-    escaped_title = escape(title, quote=True)
     escaped_performance_title = escape(performance_title or f"性能监控 · {title}", quote=True)
     token = secrets.token_urlsafe(32)
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
@@ -815,6 +942,7 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                 self.reply(403, {"error": "无效访问地址"})
                 return
             target = urlsplit(self.path)
+            escaped_title = escape(console.title or title, quote=True)
             try:
                 if target.path == "/":
                     self.reply(200, (TOOLS / "task_console.html").read_text(encoding="utf-8").replace("{{CONSOLE_TITLE}}", escaped_title).encode("utf-8"), "text/html; charset=utf-8")
@@ -830,7 +958,7 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                         "token": token, "cwd": console.cwd,
                         "background_supported": True, "queue_reorder_supported": True,
                         "queue_cancel_supported": True, "maintenance_supported": True,
-                        "download_resume_supported": True,
+                        "download_resume_supported": True, "history_delete_supported": True, "settings_supported": True, "title": console.title or title,
                     }
                     if target.path == "/api/client" or parse_qs(target.query).get("view") == ["client"]:
                         self.reply(200, capabilities)
@@ -841,6 +969,13 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                             payload.update(capabilities, shutdown_pending=console.shutdown_pending,
                                            samples=[console.samples[-1]] if console.samples else [])
                             self.reply(200, payload)
+                elif target.path == "/api/settings":
+                    if self.headers.get("X-Console-Token") != token:
+                        self.reply(403, {"error": "无效请求令牌"})
+                        return
+                    with console.lock:
+                        settings = console.web_settings()
+                    self.reply(200, settings)
                 elif target.path == "/api/task-events":
                     if self.headers.get("X-Console-Token") != token:
                         self.reply(403, {"error": "无效请求令牌"})
@@ -866,7 +1001,7 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                     self.headers.get("X-Console-Token") != token):
                 self.reply(403, {"error": "无效请求令牌"})
                 return
-            if self.path != "/api/action":
+            if self.path not in {"/api/action", "/api/task-events/ack"}:
                 self.reply(404, {"error": "接口不存在"})
                 return
             try:
@@ -874,6 +1009,10 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                 if not 0 < length <= 256 * 1024:
                     raise ValueError("请求长度无效")
                 data = json.loads(self.rfile.read(length))
+                if self.path == "/api/task-events/ack":
+                    console.acknowledge_task_event(data.get("task_id"), data.get("cursor"))
+                    self.reply(200, {"ok": True})
+                    return
                 task_id = console.action(data)
                 response = {"ok": True}
                 if task_id is not None:
@@ -926,8 +1065,21 @@ def main():
     os.environ.setdefault("EXPERIMENT_NOTIFY_SOURCE", f"{socket.gethostname()}:{args.port}")
     console = Console(args.state_dir.expanduser().resolve(), str(Path(args.cwd).expanduser().resolve()),
                       args.email_to, shlex.split(args.shutdown_command))
+    console.title = args.title
+    if args.config:
+        console.settings_file = args.config.expanduser().resolve()
+    try:
+        settings = (json.loads(console.settings_file.read_text(encoding="utf-8"))
+                    if console.settings_file.exists() else {})
+        if args.config:
+            settings = dict(settings, title=args.title, notify_source=console.notify_source,
+                            shutdown_command=args.shutdown_command)
+        console.apply_settings(settings)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+
     with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(console, args.port, args.title, args.performance_title)) as server:
-        for worker in (console.schedule, console.sample):
+        for worker in (console.schedule, console.sample, console.clear_acknowledged_notifications):
             threading.Thread(target=worker, daemon=True).start()
         print(f"{args.title} http://127.0.0.1:{args.port}", flush=True)
         def interrupt(*_args):

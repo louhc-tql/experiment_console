@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import tempfile
+import sys
 from urllib.error import HTTPError
 from pathlib import Path
 import json
@@ -58,15 +59,12 @@ def cache_token(port, token):
     os.replace(stream.name, cache)
 
 
-def read_events(port, task_ids, after=0, wait=0):
+def console_event_request(port, path, timeout, payload=None):
     base = f"http://127.0.0.1:{port}"
-    # Shared across short-lived CLI and hook processes, separate from ACK cursors.
-    cache = token_path(port)
     try:
-        token = cache.read_text().strip()
+        token = token_path(port).read_text().strip()
     except FileNotFoundError:
         token = ""
-    query = urlencode(dict(task_id=task_ids, after=after, wait=wait), doseq=True)
     for attempt in range(2):
         if not token:
             with urlopen(base + "/api/client", timeout=5) as response:
@@ -75,15 +73,21 @@ def read_events(port, task_ids, after=0, wait=0):
                 cache_token(port, token)
             except OSError:
                 pass
-        request = Request(base + "/api/task-events?" + query, headers={"X-Console-Token": token})
+        request = Request(base + path, data=payload, headers={
+            "X-Console-Token": token, "Content-Type": "application/json"
+        })
         try:
-            with urlopen(request, timeout=wait + 5) as response:
+            with urlopen(request, timeout=timeout) as response:
                 return json.load(response)
         except HTTPError as error:
             if error.code != 403 or attempt:
                 raise
             token = ""
 
+
+def read_events(port, task_ids, after=0, wait=0):
+    query = urlencode(dict(task_id=task_ids, after=after, wait=wait), doseq=True)
+    return console_event_request(port, "/api/task-events?" + query, wait + 5)
 
 
 def main():
@@ -106,6 +110,12 @@ def main():
             if len(args.task_id) != 1 or args.ack < 0 or args.after is not None or args.wait:
                 parser.error("--ack requires one task ID and a nonnegative cursor")
             result = {"cursor": subscription_cursor(args.port, args.task_id[0], args.ack, args.session_id)}
+            if args.ack > 0:
+                try:
+                    console_event_request(args.port, "/api/task-events/ack", 5,
+                                          json.dumps(dict(task_id=args.task_id[0], cursor=args.ack)).encode())
+                except (OSError, ValueError, KeyError) as error:
+                    print(f"本地 ACK 已保存，Windows 清除请求未确认，可重试同一 ACK：{error}", file=sys.stderr)
         else:
             after = args.after
             if after is None and len(args.task_id) == 1:
