@@ -104,6 +104,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b28;padding:12px 
 .queued-item{display:flex;align-items:center;gap:10px;min-height:52px;padding:12px 16px}
 .task-heading .badge,.queue-number{padding:8px 16px;font-size:13px;font-weight:700}
 .queue-number{flex:none;min-width:3.4em;margin:0;text-align:center;background:#4b3b60;color:#fff}
+.codex-source{display:block;color:#9bc8f1;font-size:12px;font-weight:normal;overflow-wrap:anywhere}.codex-source:hover{text-decoration:underline}
 .queue-name{min-width:0;overflow-wrap:anywhere;flex:1}.queue-order-controls{display:flex;gap:4px;flex:0 0 auto;flex-wrap:nowrap;margin-left:auto}.queue-order-controls button{display:grid;place-items:center;min-width:0;width:30px;height:30px;margin:0;padding:5px}.queue-order-controls svg{display:block;width:17px;height:17px;pointer-events:none}.queue-sort-note{margin:8px 0;color:#a6b9ca;font-size:12px}.download-order{margin-top:8px}.queued-item{flex-wrap:wrap}
 .badge.completed{background:#51432c;color:#f0d59b}
 .badge.failed{background:#512f3b;color:#f1b3be}
@@ -467,7 +468,7 @@ function historical(task) {
   const result = node('small', null, 'history-result');
   result.append(node('span', '耗时 ' + elapsed(task)), node('span', 'exit'),
     node('span', task.exit_code ?? '—', 'history-exit-code'));
-  line.append(node('strong', task.name), result);
+  line.append(taskTitle(task), result);
   const timestamps = node('span', null, 'history-times');
   for (const [label, value] of [['开始', task.started], ['结束', task.ended]]) {
     const stamp = node('time', label + ' ' + (Number.isFinite(value)
@@ -523,12 +524,12 @@ function active(task, slot) {
   function update(next) {
     task = next;
     const current = JSON.stringify([task.name,task.status,task.started,task.pid,
-      task.save_hint,task.pause_on_failure,task.command,task.download,task.background,task.save_reason,task.maintenance]);
+      task.save_hint,task.pause_on_failure,task.command,task.download,task.background,task.save_reason,task.maintenance,task.codex_thread_id]);
     if (signature !== current) {
       signature = current;
       content.replaceChildren();
       const heading = node('div', null, 'task-heading');
-      heading.append(node('span', (task.maintenance ? '维护任务 · ' : '') + (task.background ? '空闲任务 · ' : '') + (task.status === 'saving' && task.save_reason === 'preempt' ? '正在让出' : labels[task.status]), 'badge ' + task.status), node('strong', task.name),
+      heading.append(node('span', (task.maintenance ? '维护任务 · ' : '') + (task.background ? '空闲任务 · ' : '') + (task.status === 'saving' && task.save_reason === 'preempt' ? '正在让出' : labels[task.status]), 'badge ' + task.status), taskTitle(task),
         node('span', '已运行 ' + elapsed(task), 'runtime'));
       content.append(heading,
         node('p', '开始 ' + new Date(task.started*1000).toLocaleString() +
@@ -579,7 +580,7 @@ function downloadCard(task) {
   card.dataset.runId = task.run_id;
   const heading = node('div', null, 'download-task-line');
   const badge = node('span');
-  const name = node('strong');
+  let name = taskTitle(task);
   heading.append(badge, name);
   const controls = node('div', null, 'download-task-actions');
   const runtime = node('span', null, 'download-runtime');
@@ -612,8 +613,11 @@ function downloadCard(task) {
     badge.textContent = task.status === 'running' ? '下载中' : labels[task.status];
     badge.className = 'badge ' + task.status;
     maintenance.querySelector('input').checked=!!task.maintenance;
-    name.textContent = task.name;
-    name.title = task.name;
+    if (name.firstElementChild.textContent !== task.name) {
+      const nextTitle = taskTitle(task);
+      name.replaceWith(nextTitle);
+      name = nextTitle;
+    }
 
     pause.textContent = task.status === 'paused' ? '恢复' : '暂停';
     pause.disabled = !['running','paused'].includes(task.status);
@@ -703,11 +707,31 @@ function orderControls(task, index, length) {
   group.append(cancel);
   return group;
 }
+function taskTitle(task, className) {
+  const title = node('span', null, className);
+  title.append(node('strong', task.name));
+  const id = task.codex_thread_id;
+  if (typeof id === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id)) {
+    const link = node('a', '打开 Codex 会话 ↗', 'codex-source');
+    link.href = 'codex://threads/' + id;
+    link.dataset.codexThread = id.toLowerCase();
+    link.onclick = event => event.stopPropagation();
+    title.append(link);
+  }
+  return title;
+}
+function updateCodexSessionNames() {
+  for (const link of document.querySelectorAll('[data-codex-thread]')) {
+    const name = state.codex_session_names?.[link.dataset.codexThread];
+    const label = name ? '来自 Codex · ' + name + ' ↗' : '打开 Codex 会话 ↗';
+    if (link.textContent !== label) link.textContent = label;
+  }
+}
 function queueItems(tasks) {
   return tasks.map((task, index) => {
     const card = node('article', null, 'queued-item');
     card.append(node('span', String(index + 1), 'badge queue-number'),
-      node('strong', task.name, 'queue-name'));
+      taskTitle(task, 'queue-name'));
     if (task.maintenance) card.append(node('small','维护','badge'));
     if (task.status === 'waiting') card.append(node('small', labels.waiting, 'muted'));
     card.append(orderControls(task,index,tasks.length));
@@ -717,7 +741,7 @@ function queueItems(tasks) {
 function renderQueue(container, tasks, makeItems, empty, context = null) {
   // Elapsed time and resource samples do not affect queue cards.
   const signature = JSON.stringify([
-    tasks.map(task => [task.id, task.name, task.status, !!task.maintenance]),
+    tasks.map(task => [task.id, task.name, task.status, !!task.maintenance, task.codex_thread_id]),
     state.queue_reorder_supported, state.queue_cancel_supported, context
   ]);
   if (container.dataset.signature === signature) return;
@@ -760,10 +784,11 @@ function render() {
   renderQueue($('queue'), ordinary, queueItems, () => node('div','队列为空，可在下方输入命令','empty'));
   renderQueue($('background'), background, tasks => tasks.map((task,index) => {
     const card = node('article', null, 'queued-item');
-    card.append(node('strong', task.name), node('small', paused ? '队列已暂停' : '等待空闲', 'muted'), button('保持停止', () => action({action:'stop_background', id:task.id})), orderControls(task,index,tasks.length));
+    card.append(taskTitle(task, 'queue-name'), node('small', paused ? '队列已暂停' : '等待空闲', 'muted'), button('保持停止', () => action({action:'stop_background', id:task.id})), orderControls(task,index,tasks.length));
     return card;
   }), () => node('p', running.main?.background ? '空闲任务正在上方运行' : '暂无等待中的空闲任务', 'muted'),
     background.length ? paused : !!running.main?.background);
+  updateCodexSessionNames();
   $('pause-queue').disabled = paused; $('resume-queue').disabled = !paused;
   if (typeof state.title === 'string') {
     document.title = state.title;

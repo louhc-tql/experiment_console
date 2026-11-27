@@ -35,7 +35,7 @@ def resume_task(task):
                 background=task.get('background', False), maintenance=task.get('maintenance', False))
     if task.get('maintenance_run_ids'):
         copy['maintenance_run_ids'] = list(task['maintenance_run_ids'])
-    for key in ('yield_count', 'last_yield_run_id'):
+    for key in ('yield_count', 'last_yield_run_id', 'codex_thread_id'):
         if key in task:
             copy[key] = task[key]
     return copy

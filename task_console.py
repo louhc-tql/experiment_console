@@ -24,6 +24,7 @@ from uuid import uuid4
 
 from send_notification import notification_request
 from notification_routing import codex_thread_uri
+from codex_session_names import CodexSessionNames
 from background_policy import next_main_index, resume_task, should_yield, validate_background
 from queue_order import move_pending
 from maintenance_policy import validate_maintenance, remember_run, purge_runs
@@ -451,7 +452,7 @@ class Console:
                     )}
                     copy.update(save_hint="", maintenance=task.get("maintenance", False), download_first=task.get("download_first", False),
                                 background=validate_background(data.get("background", task.get("background", False)), task.get("download_first", False)))
-                    for field in ("yield_count", "last_yield_run_id"):
+                    for field in ("yield_count", "last_yield_run_id", "codex_thread_id"):
                         if field in task:
                             copy[field] = task[field]
                     if task["status"] == "saved":
@@ -772,7 +773,10 @@ class Console:
                 self.state["active"].pop(slot)
             if slot == "download" and status == "completed":
                 remember_run(task)
-                retention = {"maintenance": task.get("maintenance", False), "maintenance_run_ids": list(task.get("maintenance_run_ids", []))}
+                retention = {"maintenance": task.get("maintenance", False),
+                             "maintenance_run_ids": list(task.get("maintenance_run_ids", []))}
+                if task.get("codex_thread_id"):
+                    retention["codex_thread_id"] = task["codex_thread_id"]
                 task = {**{key: task[key] for key in (
                     "id", "name", "command", "cwd", "stderr", "save_hint", "pause_on_failure",
                     "started", "phase_seconds"
@@ -1013,6 +1017,7 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
     escaped_performance_title = escape(performance_title or f"性能监控 · {title}", quote=True)
     token = secrets.token_urlsafe(32)
     state_epoch = uuid4().hex
+    session_names = CodexSessionNames()
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self, status, data, content_type="application/json; charset=utf-8", etag=None):
@@ -1061,7 +1066,10 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                     else:
                         metadata_only = parse_qs(target.query).get("view") == ["metadata"]
                         with console.lock:
-                            etag = (f'"{state_epoch}-{console.state_revision}-{int(console.shutdown_pending)}"'
+                            if metadata_only:
+                                names = session_names.lookup([*console.state["queue"], *console.state["downloads"],
+                                                              *console.state["history"], *console.state["active"].values()])
+                            etag = (f'"{state_epoch}-{console.state_revision}-{int(console.shutdown_pending)}-{session_names.revision}"'
                                     if metadata_only else None)
                             if etag and self.headers.get("If-None-Match") == etag:
                                 self.reply(304, b"", etag=etag)
@@ -1069,7 +1077,9 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                             payload = {key: value for key, value in console.state.items()
                                        if key not in {"task_events", "experiment_numbers"}}
                             payload.update(capabilities, shutdown_pending=console.shutdown_pending)
-                            if not metadata_only:
+                            if metadata_only:
+                                payload["codex_session_names"] = names
+                            else:
                                 payload["samples"] = [console.samples[-1]] if console.samples else []
                             self.reply(200, payload, etag=etag)
                 elif target.path == "/api/settings":
