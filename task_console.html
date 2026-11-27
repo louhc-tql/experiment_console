@@ -466,8 +466,14 @@ function historical(task) {
   const status = node('span', null, 'history-status');
   status.append(check, node('span', (task.maintenance ? '维护 · ' : '') + labels[task.status], 'badge ' + task.status));
   const result = node('small', null, 'history-result');
-  result.append(node('span', '耗时 ' + elapsed(task)), node('span', 'exit'),
-    node('span', task.exit_code ?? '—', 'history-exit-code'));
+  const cancelledBeforeRun = task.status === 'cancelled' && task.exit_code == null &&
+    task.pid == null && task.started === task.ended && !task.last_yield_run_id;
+  if (cancelledBeforeRun) {
+    result.textContent = '执行前取消';
+  } else {
+    result.append(node('span', '耗时 ' + elapsed(task)), node('span', 'exit'),
+      node('span', task.exit_code ?? '—', 'history-exit-code'));
+  }
   line.append(taskTitle(task), result);
   const timestamps = node('span', null, 'history-times');
   for (const [label, value] of [['开始', task.started], ['结束', task.ended]]) {
