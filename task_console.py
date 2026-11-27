@@ -1001,11 +1001,18 @@ class Console:
             time.sleep(0.1)
 
 
+def valid_local_host(host):
+    """Allow loopback SSH forwards whose local port differs from our port."""
+    if not isinstance(host, str):
+        return False
+    match = re.fullmatch(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::([0-9]{1,5}))?", host, re.I)
+    return bool(match and (match[1] is None or 1 <= int(match[1]) <= 65535))
+
+
 def handler_for(console, port, title="任务控制台", performance_title=None):
     escaped_performance_title = escape(performance_title or f"性能监控 · {title}", quote=True)
     token = secrets.token_urlsafe(32)
     state_epoch = uuid4().hex
-    hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self, status, data, content_type="application/json; charset=utf-8", etag=None):
@@ -1022,7 +1029,7 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.headers.get("Host") not in hosts:
+            if not valid_local_host(self.headers.get("Host")):
                 self.reply(403, {"error": "无效访问地址"})
                 return
             target = urlsplit(self.path)
@@ -1093,7 +1100,7 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                 self.reply(400, {"error": str(error)})
 
         def do_POST(self):
-            if (self.headers.get("Host") not in hosts or
+            if (not valid_local_host(self.headers.get("Host")) or
                     self.headers.get("X-Console-Token") != token):
                 self.reply(403, {"error": "无效请求令牌"})
                 return
