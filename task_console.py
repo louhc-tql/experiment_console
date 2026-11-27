@@ -116,6 +116,7 @@ class Console:
         self.notify_source = os.environ.get("EXPERIMENT_NOTIFY_SOURCE", "")
         self.clear_on_ack = True
         self.title = None
+        self.state_revision = 0
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.lease = (directory / "lock").open("a")
         fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -127,6 +128,7 @@ class Console:
         self.notifying = 0
         self.processes = {}
         self.parked = {}
+        self.maintenance_transitions = deque()
         self.samples = deque(maxlen=HISTORY_SECONDS // SAMPLE_SECONDS)
         self.state = {
             "queue": [], "downloads": [], "history": [], "active": {},
@@ -201,7 +203,7 @@ class Console:
         self.state["auto_shutdown"] = current["auto_shutdown"]
         self.clear_on_ack = current["clear_notifications_on_ack"]
 
-    def save(self):
+    def save(self, state_changed=True):
         # Persist the agent feed in the same replace as task history, before push/email.
         events = self.state.setdefault("task_events", [])
         seen = {(event["task_id"], event["ended"]) for event in events}
@@ -211,6 +213,7 @@ class Console:
                 continue
             events.append(dict(event_id=len(events) + 1, task_id=task["id"],
                                name=task.get("name") or task["id"], status=task["status"], ended=key[1],
+                               started=task.get("started"),
                                exit_code=task.get("exit_code"), run_id=task.get("run_id"),
                                stderr=task.get("stderr")))
             seen.add(key)
@@ -220,8 +223,31 @@ class Console:
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(self.state_file)
+        if state_changed:
+            self.state_revision += 1
         with self.event_changed:
             self.event_changed.notify_all()
+
+    def performance_events(self, now):
+        cutoff = now - HISTORY_SECONDS
+        while self.maintenance_transitions and self.maintenance_transitions[0]["ended"] < cutoff:
+            self.maintenance_transitions.popleft()
+        events = {}
+        rows = [*self.state["history"], *self.state["active"].values(),
+                *self.state["queue"], *self.maintenance_transitions, *self.state.get("task_events", [])]
+        for task in rows:
+            name = task.get("name", "")
+            identity = task.get("run_id") or task.get("task_id") or task.get("id")
+            status = task.get("status")
+            if status == "reviewed":
+                status = "completed"
+            for kind, stamp in (("started", task.get("started")), (status, task.get("ended"))):
+                if (kind in {"started", "completed", "failed", "cancelled"}
+                        and isinstance(stamp, (int, float)) and cutoff <= stamp <= now):
+                    if kind == "started" and stamp == task.get("ended") and status == "cancelled" and task.get("pid") is None:
+                        continue
+                    events[identity, kind, stamp] = {"at": stamp, "kind": kind, "name": name}
+        return sorted(events.values(), key=lambda event: event["at"])
 
     def task_events(self, task_ids, after, wait):
         deadline = time.monotonic() + wait
@@ -272,6 +298,50 @@ class Console:
             task["download_restart_required"] = True
             self.state["history"].insert(0, task)
 
+    @staticmethod
+    def experiment_number(title):
+        match = re.match(r"^v([0-9]{1,10})([a-z]*)(?=\s|[·：:]|$)", title)
+        return f"v{int(match[1]):02d}{match[2]}" if match else None
+
+    def reserve_experiment_number(self, minimum=1, requested_number=None):
+        if type(minimum) is not int or not 1 <= minimum <= 10**9:
+            raise ValueError("最小编号必须是 1 至 10 亿的整数")
+        with self.lock:
+            if self.stopping or self.shutdown_pending:
+                raise ValueError("服务正在停止")
+            reservations = self.state.setdefault("experiment_numbers", {})
+            rows = [*self.state["queue"], *self.state["downloads"], *self.state["active"].values(),
+                    *self.state["history"], *self.state.get("task_events", [])]
+            if requested_number is not None:
+                if not isinstance(requested_number, str) or not re.fullmatch(r"v[0-9]{1,10}[a-z]+", requested_number):
+                    raise ValueError("显式预留须使用带小写字母后缀的编号，例如 v365a")
+                number = self.experiment_number(requested_number)
+                if int(re.match(r"v([0-9]+)", number)[1]) < 1:
+                    raise ValueError("实验编号须大于零")
+                if number in reservations or any(self.experiment_number(task.get("name", "")) == number for task in rows):
+                    raise ValueError("该实验编号已存在")
+            else:
+                names = [*reservations, *(task.get("name", "") for task in rows)]
+                used = [int(match[1]) for name in names
+                        for match in [re.match(r"^v([0-9]{1,10})(?=\b|[a-zA-Z])", name)] if match]
+                number = f"v{max(minimum, max(used, default=0) + 1):02d}"
+            reservation = {"number": number, "reservation_token": secrets.token_urlsafe(24)}
+            reservations[number] = reservation
+            try:
+                self.save(state_changed=False)
+            except OSError:
+                del reservations[number]
+                raise
+            return dict(reservation)
+
+    def verify_experiment_number(self, number, token):
+        if not isinstance(number, str) or not isinstance(token, str):
+            raise ValueError("需要实验编号和领号凭证")
+        reservation = self.state.get("experiment_numbers", {}).get(number)
+        if not reservation or not secrets.compare_digest(reservation["reservation_token"].encode(), token.encode()):
+            raise ValueError("实验编号或领号凭证无效")
+        return {"number": number, "task_id": reservation.get("task_id")}
+
     def submit(self, data):
         command = data.get("command", "").strip()
         if not command:
@@ -293,6 +363,13 @@ class Console:
             task["codex_thread_id"] = thread_id
         task["maintenance"] = validate_maintenance(data.get("maintenance", False))
         task["background"] = validate_background(data.get("background", False), task["download_first"])
+        number = self.experiment_number(task["name"])
+        reservation = self.state.get("experiment_numbers", {}).get(number)
+        if reservation or "reservation_token" in data:
+            proof = self.verify_experiment_number(number, data.get("reservation_token"))
+            if proof["task_id"]:
+                raise ValueError("该实验编号已用于提交任务")
+            reservation["task_id"] = task["id"]
         self.enqueue(task)
         return task["id"]
 
@@ -336,6 +413,7 @@ class Console:
                 self.apply_settings({"auto_shutdown": data["value"]}, persist=True)
             elif action == "save_settings":
                 self.apply_settings(data["settings"], persist=True)
+                self.state_revision += 1
                 return None
             elif action == "set_background":
                 tasks = [*self.state["queue"], *self.state["active"].values(), *self.state["history"]]
@@ -686,6 +764,9 @@ class Console:
                     detail = "维护任务清理失败，保留错误记录：" + str(error)
             change_phase(task, None, ended)
             task.update(status=status, exit_code=code, ended=ended, detail=detail)
+            if purged:
+                fields = ("id", "run_id", "name", "started", "ended", "status")
+                self.maintenance_transitions.append({key: task.get(key) for key in fields})
             if parked is None:
                 self.processes.pop(slot, None)
                 self.state["active"].pop(slot)
@@ -773,11 +854,11 @@ class Console:
                         break
                 try:
                     notification_request(dict(action="clear", notification_id=notification_id))
-                    cleared = True
+                    accepted = True
                 except (OSError, ValueError):
-                    cleared = False
+                    accepted = False
                 with self.lock:
-                    event["notification_cleared"] = cleared
+                    event["notification_cleared"] = accepted
                     attempts = event.get("notification_clear_attempts", 0) + 1
                     event["notification_clear_attempts"] = attempts
                     event["notification_retry_at"] = time.time() + min(300, 5 * 2 ** attempts)
@@ -877,7 +958,7 @@ class Console:
                         except OSError as error:
                             print(f"任务性能采样写入失败：{error}", file=sys.stderr, flush=True)
                 if recorded:
-                    self.save()
+                    self.save(state_changed=False)
 
     def logs(self, run_id):
         if not re.fullmatch(r"[0-9a-f]{32}", run_id):
@@ -923,15 +1004,18 @@ class Console:
 def handler_for(console, port, title="任务控制台", performance_title=None):
     escaped_performance_title = escape(performance_title or f"性能监控 · {title}", quote=True)
     token = secrets.token_urlsafe(32)
+    state_epoch = uuid4().hex
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
 
     class Handler(BaseHTTPRequestHandler):
-        def reply(self, status, data, content_type="application/json; charset=utf-8"):
+        def reply(self, status, data, content_type="application/json; charset=utf-8", etag=None):
             body = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode()
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            if etag:
+                self.send_header("ETag", etag)
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
@@ -950,25 +1034,37 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                     self.reply(200, (TOOLS / "task_console_performance.html").read_text(encoding="utf-8").replace("{{CONSOLE_TITLE}}", escaped_title).replace("{{PERFORMANCE_TITLE}}", escaped_performance_title).encode("utf-8"), "text/html; charset=utf-8")
                 elif target.path == "/api/performance":
                     with console.lock:
-                        payload = {"samples": list(console.samples), "interval": SAMPLE_SECONDS,
+                        samples = list(console.samples)
+                        if parse_qs(target.query).get("view") == ["latest"]:
+                            samples = samples[-1:]
+                        payload = {"samples": samples, "interval": SAMPLE_SECONDS,
                                    "retention": HISTORY_SECONDS}
+                        if parse_qs(target.query).get("events") == ["1"]:
+                            payload["events"] = console.performance_events(time.time())
                     self.reply(200, payload)
                 elif target.path in {"/api/state", "/api/client"}:
                     capabilities = {
                         "token": token, "cwd": console.cwd,
                         "background_supported": True, "queue_reorder_supported": True,
                         "queue_cancel_supported": True, "maintenance_supported": True,
-                        "download_resume_supported": True, "history_delete_supported": True, "settings_supported": True, "title": console.title or title,
+                        "download_resume_supported": True, "history_delete_supported": True, "settings_supported": True, "experiment_numbers_supported": True, "title": console.title or title,
                     }
                     if target.path == "/api/client" or parse_qs(target.query).get("view") == ["client"]:
                         self.reply(200, capabilities)
                     else:
+                        metadata_only = parse_qs(target.query).get("view") == ["metadata"]
                         with console.lock:
+                            etag = (f'"{state_epoch}-{console.state_revision}-{int(console.shutdown_pending)}"'
+                                    if metadata_only else None)
+                            if etag and self.headers.get("If-None-Match") == etag:
+                                self.reply(304, b"", etag=etag)
+                                return
                             payload = {key: value for key, value in console.state.items()
-                                       if key != "task_events"}
-                            payload.update(capabilities, shutdown_pending=console.shutdown_pending,
-                                           samples=[console.samples[-1]] if console.samples else [])
-                            self.reply(200, payload)
+                                       if key not in {"task_events", "experiment_numbers"}}
+                            payload.update(capabilities, shutdown_pending=console.shutdown_pending)
+                            if not metadata_only:
+                                payload["samples"] = [console.samples[-1]] if console.samples else []
+                            self.reply(200, payload, etag=etag)
                 elif target.path == "/api/settings":
                     if self.headers.get("X-Console-Token") != token:
                         self.reply(403, {"error": "无效请求令牌"})
@@ -1001,7 +1097,8 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                     self.headers.get("X-Console-Token") != token):
                 self.reply(403, {"error": "无效请求令牌"})
                 return
-            if self.path not in {"/api/action", "/api/task-events/ack"}:
+            if self.path not in {"/api/action", "/api/task-events/ack",
+                                 "/api/experiment-numbers/reserve", "/api/experiment-numbers/verify"}:
                 self.reply(404, {"error": "接口不存在"})
                 return
             try:
@@ -1009,6 +1106,14 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                 if not 0 < length <= 256 * 1024:
                     raise ValueError("请求长度无效")
                 data = json.loads(self.rfile.read(length))
+                if self.path == "/api/experiment-numbers/reserve":
+                    self.reply(200, {"ok": True, **console.reserve_experiment_number(data.get("minimum", 1), data.get("number"))})
+                    return
+                if self.path == "/api/experiment-numbers/verify":
+                    with console.lock:
+                        result = console.verify_experiment_number(data.get("number"), data.get("reservation_token"))
+                    self.reply(200, {"ok": True, **result})
+                    return
                 if self.path == "/api/task-events/ack":
                     console.acknowledge_task_event(data.get("task_id"), data.get("cursor"))
                     self.reply(200, {"ok": True})

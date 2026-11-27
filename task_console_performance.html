@@ -24,18 +24,32 @@ canvas{display:block;width:100%;height:240px;cursor:crosshair}
     <option value="3600">最近 60 分钟</option>
   </select></label>
 </div>
+<div id="event-legend" class="legend" aria-label="任务事件图例"></div>
 <p id="inspection">悬浮曲线可查看同一时刻的两图读数</p>
 <section><h2>CPU 与 I/O WAIT</h2><canvas id="host" aria-label="CPU 和 I/O WAIT 曲线"></canvas><div class="legend"></div></section>
 <section><h2>GPU 利用率与显存</h2><canvas id="gpu" aria-label="GPU 利用率和显存占用曲线"></canvas><div class="legend"></div></section>
 <script>
 const $ = id => document.getElementById(id);
 const colors = ['#87e0ce','#f0ad79','#86b5ff','#d3a0fc','#e8d477','#ef8db4'];
-let samples = [], interval = 5, pending = false;
+let samples = [], taskEvents = [], interval = 5, pending = false;
 let hoverFraction = null, hoverFrame = null;
 const LEFT_MARGIN = 44, RIGHT_MARGIN = 14;
 const hhmm = new Intl.DateTimeFormat(undefined, {hour:'2-digit', minute:'2-digit', hour12:false});
 
-function plot(canvas, lines, start, end, data, selected) {
+const eventTypes = {
+  started:['开始','#86b5ff'],
+  completed:['完成','#87e0ce'],
+  failed:['失败','#ef8db4'],
+  cancelled:['取消','#e8d477']
+};
+for (const [label, color] of Object.values(eventTypes)) {
+  const entry = document.createElement('span');
+  entry.textContent = '▴ ' + label;
+  entry.style.color = color;
+  $('event-legend').append(entry);
+}
+
+function plot(canvas, lines, start, end, data, selected, events) {
   const ratio = window.devicePixelRatio || 1;
   const width = canvas.clientWidth, height = canvas.clientHeight;
   if (!width) return;
@@ -56,6 +70,16 @@ function plot(canvas, lines, start, end, data, selected) {
   for (let i = 0; i <= 4; i++) {
     const t = start + (end-start)*i/4;
     ctx.fillText(hhmm.format(t*1000), x(t), height-7);
+  }
+  for (const event of events) {
+    const px = x(event.at);
+    ctx.strokeStyle = eventTypes[event.kind][1];
+    ctx.setLineDash([3, 4]);
+    ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bottom); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = eventTypes[event.kind][1];
+    ctx.beginPath(); ctx.moveTo(px, top + 6); ctx.lineTo(px - 4, top);
+    ctx.lineTo(px + 4, top); ctx.closePath(); ctx.fill();
   }
   if (selected) {
     const cursor = x(selected.at);
@@ -101,9 +125,13 @@ function render() {
   const end = Math.max(Date.now()/1000, samples.at(-1)?.at || 0);
   const start = end - Number($('range').value);
   const data = samples.filter(sample => sample.at >= start);
+  const events = taskEvents.filter(event => eventTypes[event.kind] && event.at >= start && event.at <= end);
   let selected = null;
+  let nearby = [];
   if (hoverFraction !== null) {
     const target = start + (end - start) * hoverFraction;
+    const tolerance = 7 * (end - start) / Math.max(1, $('host').clientWidth - LEFT_MARGIN - RIGHT_MARGIN);
+    nearby = events.filter(event => Math.abs(event.at - target) <= tolerance);
     for (const sample of data) {
       if (!selected || Math.abs(sample.at - target) < Math.abs(selected.at - target)) selected = sample;
     }
@@ -111,8 +139,11 @@ function render() {
   $('inspection').textContent = selected
     ? '采样时刻 ' + new Date(selected.at * 1000).toLocaleString()
     : '悬浮曲线可查看同一时刻的两图读数';
+  if (nearby.length) $('inspection').textContent = nearby.map(event =>
+    new Date(event.at * 1000).toLocaleTimeString() + ' ' + eventTypes[event.kind][0] + ' · ' + event.name
+  ).join(' ｜ ');
   const percent = (_, value) => value.toFixed(1) + '%';
-  plot($('host'), [['CPU',s=>s.cpu,percent],['I/O WAIT',s=>s.wait,percent]],start,end,data,selected);
+  plot($('host'), [['CPU',s=>s.cpu,percent],['I/O WAIT',s=>s.wait,percent]],start,end,data,selected,events);
   const indexes = [...new Set(data.flatMap(s=>s.gpu.map(g=>g.index)))].sort((a,b)=>a-b);
   const lines = indexes.flatMap(index => {
     const gpu = sample => sample.gpu.find(g=>g.index===index);
@@ -124,19 +155,24 @@ function render() {
       }]
     ];
   });
-  plot($('gpu'),lines,start,end,data,selected);
+  plot($('gpu'),lines,start,end,data,selected,events);
+}
+async function loadPerformance(path) {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error('HTTP '+response.status);
+  return response.json();
 }
 async function refresh() {
   if (pending) return;
   pending = true;
   try {
-    const response = await fetch('/api/performance');
-    if (!response.ok) throw new Error('HTTP '+response.status);
-    const data = await response.json();
-    samples = data.samples; interval = data.interval;
+    const data = await loadPerformance('/api/performance?events=1')
+      .catch(() => loadPerformance('/api/performance'));
+    const eventStatus = Array.isArray(data.events) ? '' : ' · 暂时无法加载任务事件';
+    samples = data.samples; taskEvents = data.events || []; interval = data.interval;
     const last = samples.at(-1);
     $('status').textContent = '每 '+interval+' 秒采样 · 内存保留约 '+data.retention/60+
-      ' 分钟 · '+(last ? '最近采样 '+new Date(last.at*1000).toLocaleTimeString() : '等待首个样本');
+      ' 分钟 · '+(last ? '最近采样 '+new Date(last.at*1000).toLocaleTimeString() : '等待首个样本')+eventStatus;
     render();
   } catch {
     $('status').textContent = '连接中断 · 等待下次更新';

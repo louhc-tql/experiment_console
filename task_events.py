@@ -10,6 +10,8 @@ import sys
 from urllib.error import HTTPError
 from pathlib import Path
 import json
+import math
+import time
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -90,6 +92,20 @@ def read_events(port, task_ids, after=0, wait=0):
     return console_event_request(port, "/api/task-events?" + query, wait + 5)
 
 
+def wait_for_events(port, task_ids, after, seconds):
+    """Keep HTTP renewal timeouts inside one client invocation."""
+    if seconds <= 30:
+        return read_events(port, task_ids, after, seconds)
+    deadline = time.monotonic() + seconds
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {"events": [], "cursor": after}
+        result = read_events(port, task_ids, after, min(30, math.ceil(remaining)))
+        if result["events"]:
+            return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("task_id", nargs="+")
@@ -97,9 +113,12 @@ def main():
     parser.add_argument("--after", type=int)
     parser.add_argument("--subscribe", action="store_true", help="登记已有任务，随后读取其事件")
     parser.add_argument("--ack", type=int, metavar="CURSOR")
-    parser.add_argument("--wait", type=int, choices=range(31), default=0, metavar="0..30")
+    parser.add_argument("--wait", type=int, default=0, metavar="SECONDS",
+                        help="总等待秒数，0 表示立即读取")
     parser.add_argument("--session-id", default=os.environ.get("CODEX_THREAD_ID"))
     args = parser.parse_args()
+    if args.wait < 0:
+        parser.error("--wait must be nonnegative")
     try:
         if args.subscribe:
             if args.ack is not None:
@@ -123,7 +142,7 @@ def main():
                     after = subscription_cursor(args.port, args.task_id[0], session_id=args.session_id)
                 except FileNotFoundError:
                     pass
-            result = read_events(args.port, args.task_id, after or 0, args.wait)
+            result = wait_for_events(args.port, args.task_id, after or 0, args.wait)
         print(json.dumps(result, ensure_ascii=False))
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"{error}\n")

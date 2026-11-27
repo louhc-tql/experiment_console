@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import time
+from threading import Lock, Timer
 from uuid import uuid4
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -108,6 +109,7 @@ def _register_focus_protocol(protocol=FOCUS_PROTOCOL, flag="--focus-vscode") -> 
 
 APP_ID = "LRAD Experiment Monitor"
 TOAST_GROUP = "experiments"
+MIN_VISIBLE_SECONDS = 10
 
 
 def _powershell(script):
@@ -165,6 +167,46 @@ def route_text(value):
 
 def make_handler(token: str | None, console_only: bool, routes=None):
     routes = routes or {}
+    visible_until = {}
+    visibility_lock = Lock()
+    scheduled_clears = set()
+
+    def visibility_deadline(notification_id, shown=False):
+        with visibility_lock:
+            now = time.monotonic()
+            for expired in [key for key, deadline in visible_until.items() if deadline <= now]:
+                del visible_until[expired]
+            if shown:
+                visible_until[notification_id] = now + MIN_VISIBLE_SECONDS
+            return visible_until.get(notification_id, now)
+
+    def clear_later(notification_id, attempt=1):
+        try:
+            if not console_only:
+                _remove_toast(notification_id)
+        except Exception as error:
+            print(f"notification clear error ({notification_id}): {error}", file=sys.stderr, flush=True)
+            if attempt < 3:
+                timer = Timer(2 ** attempt, clear_later, args=(notification_id, attempt + 1))
+                timer.daemon = True
+                timer.start()
+                return
+        with visibility_lock:
+            scheduled_clears.discard(notification_id)
+
+    def schedule_clear(notification_id):
+        deadline = visibility_deadline(notification_id)
+        with visibility_lock:
+            if notification_id in scheduled_clears:
+                return True
+            delay = deadline - time.monotonic()
+            if delay <= 0:
+                return False
+            scheduled_clears.add(notification_id)
+            timer = Timer(delay, clear_later, args=(notification_id,))
+            timer.daemon = True
+            timer.start()
+            return True
 
     class Handler(BaseHTTPRequestHandler):
         def _reply(self, status: int, body: dict) -> None:
@@ -197,6 +239,9 @@ def make_handler(token: str | None, console_only: bool, routes=None):
                     notification_id = payload.get("notification_id")
                     if not isinstance(notification_id, str) or not re.fullmatch(r"[a-f0-9]{16}", notification_id):
                         raise ValueError("Invalid notification ID")
+                    if schedule_clear(notification_id):
+                        self._reply(200, {"ok": True})
+                        return
                     if not console_only:
                         _remove_toast(notification_id)
                     self._reply(200, {"ok": True})
@@ -219,6 +264,7 @@ def make_handler(token: str | None, console_only: bool, routes=None):
                     if os.name != "nt":
                         raise RuntimeError("Windows Toast requires Windows; use --console-only for testing")
                     _windows_toast(f"{prefix} {title}", message, workspace, codex_uri, notification_id)
+                visibility_deadline(notification_id, shown=True)
                 self._reply(200, {"ok": True, "notification_id": notification_id})
             except Exception as error:
                 print(f"notification error: {error}", file=sys.stderr, flush=True)

@@ -40,6 +40,18 @@ class MaintenanceTests(unittest.TestCase):
         self.assertFalse(run.exists());self.assertTrue((other/'keep').exists());self.assertTrue(external.exists())
         self.assertFalse(self.console.state['history']);self.assertFalse(self.console.state['active']);self.assertFalse(self.notices)
         self.assertNotIn(task['id'],self.console.state_file.read_text())
+    def test_success_reports_performance_events_until_they_expire(self):
+        from task_console import HISTORY_SECONDS
+
+        task, _ = self.start()
+        self.finish(task)
+        self.assertEqual(self.console.performance_events(task['ended']), [
+            {'at': task['started'], 'kind': 'started', 'name': task['name']},
+            {'at': task['ended'], 'kind': 'completed', 'name': task['name']},
+        ])
+        self.assertEqual(self.console.performance_events(task['ended'] + HISTORY_SECONDS + 1), [])
+        self.assertFalse(self.console.maintenance_transitions)
+
     def test_ordinary_success_is_unchanged(self):
         task,run=self.start(self.submit(False));self.finish(task)
         self.assertTrue(run.exists());self.assertEqual(self.console.state['history'][0]['status'],'completed');self.assertEqual(self.notices,['completed'])

@@ -111,7 +111,7 @@ bash scripts/run_experiment.sh
 
 直接入队可将同样的启动块通过标准输入交给
 `python3 enqueue_experiment.py`，支持 --port 和 --pause-on-failure。
-工具返回成功回执与任务 ID 后退出。提交结果未知时先人工核对，避免重复入队。
+工具返回成功回执与任务 ID 后退出。普通任务默认订阅成功时，回执附带可直接执行的 `wait_command`，首轮等待 30 秒，可修改 `--wait` 延长或缩短。维护任务成功后可能自动清理，因此其回执不提供等待命令。提交结果未知时先人工核对，避免重复入队。
 
 主队列按顺序执行。暂停后续执行时当前任务继续，下载槽继续处理下载。
 运行中任务可暂停、恢复或终止。进程组终止宽限期为 5 秒。
@@ -233,6 +233,16 @@ python windows_notification_listener.py --routes notification-routes.json
 | Codex 技能（可选） | 运行 `install_skills.py`，提供实验交接和入队流程 |
 | 任务通知订阅（可选） | 入队工具默认登记订阅，可用 `--no-subscribe` 关闭。配置 Codex 钩子后可自动补读，也可用客户端手动等待 |
 
+### 实验编号预留 API
+
+多个会话可在准备目录之前向同一个控制台领号。接口使用与入队相同的 `X-Console-Token`。
+
+- `POST /api/experiment-numbers/reserve` 接收可选的整数 `minimum`，返回 `number` 和 `reservation_token`。首次使用时，调用方可以用 `minimum` 避开控制台之外已有的报告编号。也可传入 `number` 显式预留带小写字母后缀的变体，例如 `v365a`。变体与基础编号分别占用，自动领号会跳过变体的数字部分。
+- `POST /api/experiment-numbers/verify` 接收 `number` 和 `reservation_token`，返回对应的 `number` 和已绑定的 `task_id`。尚未提交时 `task_id` 为 `null`。
+- 通过 `/api/action` 提交预留编号时，任务名以该编号开头（例如 `v42 · 实验目的`），并在提交体中附上 `reservation_token`。每项预留只能绑定一次。未经预留的旧提交方式仍可使用。
+
+控制台依据现有任务标题和已预留编号分配下一个编号。预留保存在控制台状态中，重启后有效，废弃编号不回收。编号服务与控制台共进程，需要重启以加载。随仓库安装的 Agent 技能提供领号流程。入队客户端通过 `--reservation-token` 传递领号凭证，并在旧版控制台上拒绝提交带凭证的任务。
+
 ### Codex CLI 部署速查
 
 在实验主机上部署控制台。在已有安装上更新代码后，等活动任务结束，再使用原配置重启控制台以加载事件接口。保留原来的端口和状态目录。以下示例使用控制台默认端口 7862。使用自定义端口或 SSH 转发时，将客户端命令中的端口统一替换为客户端实际连接的端口。
@@ -256,7 +266,7 @@ python windows_notification_listener.py --routes notification-routes.json
 
    将 `TASK_ID` 替换为入队回执里的 ID。确认返回完成事件后，先保留未确认状态，运行 `codex resume` 恢复同一会话，检查事件是否进入上下文。也可以在同一会话发送一条新消息，验证 UserPromptSubmit 补读。处理后用 `task_events.py --port 7862 TASK_ID --ack EVENT_ID` 确认。如入队使用了显式会话 ID，读取和确认也传相同的 `--session-id`。重复恢复时已确认的事件不会再出现。
 
-遇到事件接口返回 404，检查对应端口的控制台是否已经加载新版。能读取事件但恢复时没有补读，检查端口、会话 ID 和钩子信任状态。钩子每次最多提供 20 条未确认事件，剩余事件可以继续用客户端读取。
+遇到事件接口返回 404，检查对应端口的控制台是否已经加载新版。能读取事件但恢复时没有补读，检查端口、会话 ID 和钩子信任状态。钩子每次最多提供 20 条未确认事件，每条附有可直接执行的 `ack_command`。处理该事件后执行对应命令。剩余事件可以继续用客户端读取。
 
 ### Codex 技能
 
@@ -290,7 +300,7 @@ python3 task_events.py --port 7862 --after 123 TASK_ID
 
 已有任务也可通过 `python3 task_events.py --port 7862 --subscribe TASK_ID` 登记到当前会话。重复登记保留已确认游标。若多个实验需要分别确认，按任务保存各自的事件 ID。
 
-等待中的 agent 可以重复执行 `--wait 30`。每个端口的令牌保存在当前用户的 `~/.cache/experiment-console/token-端口`（权限 600），供不同 CLI 和钩子进程复用。缓存缺失或控制台拒绝令牌时，通过 `/api/client` 获取新令牌。会话恢复或收到用户消息时，钩子补读尚未确认的终态事件；已停止的 agent 需等到下次恢复才会处理。核验产物、记录结果或失败原因后再确认。
+Agent 默认前三次各等 30 秒，任务稳定后改为 300 秒，后续可延至 900 秒。有必要时可自行指定较短的等待。客户端在长等待期间续接最长 30 秒的 HTTP 请求，只在收到事件、总等待超时或请求出错时返回。每个端口的令牌保存在当前用户的 `~/.cache/experiment-console/token-端口`（权限 600），供不同 CLI 和钩子进程复用。缓存缺失或控制台拒绝令牌时，通过 `/api/client` 获取新令牌。会话恢复或收到用户消息时，钩子补读尚未确认的终态事件；已停止的 agent 需等到下次恢复才会处理。核验产物、记录结果或失败原因后再确认。
 
 入队客户端使用 `GET /api/state?view=client` 获取令牌及能力标记。新版控制台对此视图只返回固定大小的元数据。旧版控制台兼容该查询参数并返回完整状态，升级重启后即可减少传输。
 
@@ -302,4 +312,4 @@ python3 task_events.py --port 7862 --after 123 TASK_ID
 
 更新控制台及 Windows 接收端后，分别重启两者。可在 Windows 接收端所在网络环境用 `send_notification.py --codex-thread-id THREAD_ID "操作验证" "请分别检查通知按钮"` 发送测试通知。Codex 按钮调用固定的 `codex://threads/<thread-id>` 链接。通过 SSH 打开的远端会话应在目标 Windows 客户端验证匹配。
 
-Agent 确认事件后，控制台尝试通过同一 Windows 接收器清除关联的 Toast。首次确认即可触发清除，各会话的读取游标独立。清除失败会有限重试，最多六次。升级时需同时更新并重启控制台和 Windows 接收器，旧通知没有可清除的关联 ID。
+Agent 确认事件后，控制台尝试通过同一 Windows 接收器清除关联的 Toast。首次确认即可安排清除，Windows 接收器从展示成功起至少保留通知 10 秒，提前收到的清除请求会由接收器立即确认并在本机延时执行，各会话的读取游标独立。清除失败会有限重试，最多六次。升级时需同时更新并重启控制台和 Windows 接收器，旧通知没有可清除的关联 ID。

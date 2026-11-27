@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -68,13 +69,19 @@ class TaskEventClientTest(unittest.TestCase):
                 hook = 'codex_task_events_hook.py'
                 for name in ('SessionStart', 'UserPromptSubmit'):
                     result = run(hook, '--event', name, payload='{"session_id":"session"}')
-                    self.assertEqual(json.loads(result)['hookSpecificOutput']['hookEventName'], name)
+                    output = json.loads(result)['hookSpecificOutput']
+                    self.assertEqual(output['hookEventName'], name)
+                    notification, = json.loads(output['additionalContext'].split('\n', 1)[1])
+                    ack_command = shlex.split(notification['ack_command'])
                 self.assertEqual(len(client_reads), 1)
                 token[0] = 'second'
                 self.assertEqual(json.loads(run('task_events.py', 'job'))['events'], [event])
                 self.assertEqual(len(client_reads), 2)
                 self.assertEqual((Path(home) / '.cache/experiment-console' / ('token-' + port)).stat().st_mode & 0o777, 0o600)
-                run('task_events.py', 'job', '--ack', '3')
+                subprocess.check_output(
+                    ack_command, cwd=home, text=True,
+                    env=dict(os.environ, HOME=home, CODEX_THREAD_ID='different-session'),
+                )
                 self.assertEqual(acknowledgements, [{'task_id': 'job', 'cursor': 3}])
                 self.assertEqual(json.loads(run('task_events.py', '--subscribe', 'job'))['events'], [])
                 self.assertEqual(run(hook, payload='{"session_id":"session"}'), '')

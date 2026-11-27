@@ -63,7 +63,7 @@ input[type="checkbox"]{width:15px;height:15px;margin:0 6px 0 0;vertical-align:mi
 input:focus-visible,textarea:focus-visible{outline:2px solid #7d9cbd;outline-offset:2px}
 button:focus-visible{outline:2px solid #9ecce9;outline-offset:2px}
 label{color:#bac5d4;font-size:13px}small,.muted{color:#b3becd}
-pre,input[name="cwd"],input[name="stderr"],textarea[name="command"]{font:13px/1.5 var(--mono)}
+pre,textarea[name="command"]{font:13px/1.5 var(--mono)}
 pre.command{border:1px solid #394b60;padding:14px 16px;margin:12px 0;background:#0e1924}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b28;padding:12px 14px;border-radius:8px;max-height:12rem;overflow:auto}
 .fields label{display:grid;gap:5px}
@@ -238,12 +238,30 @@ async function action(payload) {
   }, body:JSON.stringify(payload)});
   await refresh();
 }
-function elapsed(task) {
-  const seconds = Math.max(0, Math.floor((task.ended || Date.now()/1000) - task.started));
+function elapsed(task, now = Date.now()/1000) {
+  const seconds = Math.max(0, Math.floor((task.ended ?? now) - task.started));
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor(seconds / 60) % 60;
   return (hours ? hours + '小时' : '') + (minutes ? minutes + '分' : '') + seconds % 60 + '秒';
 }
+let elapsedTimer;
+function updateElapsedDisplays() {
+  clearTimeout(elapsedTimer);
+  const now = Date.now();
+  let next = Infinity;
+  for (const id of ['current', 'download']) {
+    const card = $(id).firstElementChild;
+    if (!card?.updateElapsed) continue;
+    const started = card.updateElapsed(now / 1000);
+    if (!Number.isFinite(started)) continue;
+    const startMs = started * 1000;
+    const elapsedMs = Math.max(0, now - startMs);
+    next = Math.min(next, startMs + (Math.floor(elapsedMs / 1000) + 1) * 1000);
+  }
+  // Leave a small cushion so the callback runs after the display boundary.
+  if (Number.isFinite(next)) elapsedTimer = setTimeout(updateElapsedDisplays, Math.max(1, Math.ceil(next - now) + 20));
+}
+
 const phaseLabels = {
   queued:'排队', download:'下载', handoff:'下载后待调度',
   paused:'暂停', saving:'保存', cancelling:'终止'
@@ -506,9 +524,7 @@ function active(task, slot) {
     task = next;
     const current = JSON.stringify([task.name,task.status,task.started,task.pid,
       task.save_hint,task.pause_on_failure,task.command,task.download,task.background,task.save_reason,task.maintenance]);
-    if (signature === current) {
-      content.querySelector('.runtime').textContent = '已运行 ' + elapsed(task);
-    } else {
+    if (signature !== current) {
       signature = current;
       content.replaceChildren();
       const heading = node('div', null, 'task-heading');
@@ -543,12 +559,19 @@ function active(task, slot) {
       content.append(controls);
     }
   }
+  card.updateElapsed = now => {
+    const runtime = content.querySelector('.runtime');
+    const text = '已运行 ' + elapsed(task, now);
+    if (runtime.textContent !== text) runtime.textContent = text;
+    return task.ended == null ? task.started : null;
+  };
   update(task);
   logs(task, card, '查看当前输出', true);
   card.updateTask = next => {
     update(next);
-    card.lastElementChild.refreshLogs();
+
   };
+  card.refreshLogs = () => card.lastElementChild.refreshLogs();
   return card;
 }
 function downloadCard(task) {
@@ -591,10 +614,18 @@ function downloadCard(task) {
     maintenance.querySelector('input').checked=!!task.maintenance;
     name.textContent = task.name;
     name.title = task.name;
-    runtime.textContent = elapsed(task);
+
     pause.textContent = task.status === 'paused' ? '恢复' : '暂停';
     pause.disabled = !['running','paused'].includes(task.status);
     cancel.disabled = !['running','paused'].includes(task.status);
+
+  };
+  card.updateElapsed = now => {
+    const text = elapsed(task, now);
+    if (runtime.textContent !== text) runtime.textContent = text;
+    return task.ended == null ? task.started : null;
+  };
+  card.refreshLogs = () => {
     if (output.open && initialized) outputArea.firstElementChild.refreshLogs();
   };
   card.updateTask(task);
@@ -647,9 +678,13 @@ function orderControls(task, index, length) {
   group.setAttribute('role', 'group'); group.setAttribute('aria-label', task.name + '的队列顺序');
   for (const [direction, label, edge] of [['first','置顶',index===0],['up','上移',index===0],['down','下移',index===length-1],['last','置底',index===length-1]]) {
     const item = button('', async () => {
-      group.querySelectorAll('button').forEach(b => {b.disabled=true;});
-      try {await action({action:'queue_move', id:task.id, direction});}
-      catch (error) {await refresh().catch(()=>{});throw error;}
+      const enabled = [...group.querySelectorAll('button:not(:disabled)')];
+      enabled.forEach(button => { button.disabled = true; });
+      try {
+        await action({action:'queue_move', id:task.id, direction});
+      } finally {
+        enabled.forEach(button => { button.disabled = false; });
+      }
     });
     item.append(queueMoveIcon(direction));item.setAttribute('aria-label',label);
     item.disabled = edge || state.queue_reorder_supported !== true;
@@ -679,8 +714,19 @@ function queueItems(tasks) {
     return card;
   });
 }
+function renderQueue(container, tasks, makeItems, empty, context = null) {
+  // Elapsed time and resource samples do not affect queue cards.
+  const signature = JSON.stringify([
+    tasks.map(task => [task.id, task.name, task.status, !!task.maintenance]),
+    state.queue_reorder_supported, state.queue_cancel_supported, context
+  ]);
+  if (container.dataset.signature === signature) return;
+  container.replaceChildren(...(tasks.length ? makeItems(tasks) : [empty()]));
+  container.dataset.signature = signature;
+}
+
 function render() {
-  const {history, downloads, active: running, queue, paused, samples} = state;
+  const {history, downloads, active: running, queue, paused} = state;
   $('history-title').textContent = '已退出任务 ' + history.length + ' 项';
   const historyEdit = $('history-edit');
   historyEdit.disabled = state.history_delete_supported !== true;
@@ -707,15 +753,17 @@ function render() {
   $('download-status').textContent = '下载槽 · ' + (running.download ? '占用中' : '空闲');
   renderActive($('download'), running.download, 'download');
   renderDownloadQueue(downloads);
-  $('download-order').replaceChildren(...(downloads.length ? queueItems(downloads) : [node('p','暂无等待下载任务','muted')]));
+  renderQueue($('download-order'), downloads, queueItems, () => node('p','暂无等待下载任务','muted'));
   $('queue-sort-note').textContent = state.queue_reorder_supported === true ? '可调整各组等待顺序；普通任务优先于空闲任务，不影响当前运行。' : '当前后端尚未加载队列排序接口，更新代码后需重启控制台启用。';
   renderActive($('current'), running.main, 'main');
-  $('queue').replaceChildren(...(ordinary.length ? queueItems(ordinary) : [node('div','队列为空，可在下方输入命令','empty')]));
-  $('background').replaceChildren(...(background.length ? background.map((task,index) => {
+  updateElapsedDisplays();
+  renderQueue($('queue'), ordinary, queueItems, () => node('div','队列为空，可在下方输入命令','empty'));
+  renderQueue($('background'), background, tasks => tasks.map((task,index) => {
     const card = node('article', null, 'queued-item');
-    card.append(node('strong', task.name), node('small', paused ? '队列已暂停' : '等待空闲', 'muted'), button('保持停止', () => action({action:'stop_background', id:task.id})), orderControls(task,index,background.length));
+    card.append(node('strong', task.name), node('small', paused ? '队列已暂停' : '等待空闲', 'muted'), button('保持停止', () => action({action:'stop_background', id:task.id})), orderControls(task,index,tasks.length));
     return card;
-  }) : [node('p', running.main?.background ? '空闲任务正在上方运行' : '暂无等待中的空闲任务', 'muted')]));
+  }), () => node('p', running.main?.background ? '空闲任务正在上方运行' : '暂无等待中的空闲任务', 'muted'),
+    background.length ? paused : !!running.main?.background);
   $('pause-queue').disabled = paused; $('resume-queue').disabled = !paused;
   if (typeof state.title === 'string') {
     document.title = state.title;
@@ -725,7 +773,8 @@ function render() {
   $('connection').dataset.status = 'connected';
   $('connection').textContent = state.shutdown_pending ? '已连接 · 正在处理关机' : '已连接 · ' + (paused ? '队列已暂停' : '队列就绪');
   if (!cwdSet) { form.elements.cwd.value = state.cwd; cwdSet = true; }
-  const sample = samples.at(-1);
+}
+function renderMetrics(sample) {
   if (sample) $('metrics').replaceChildren(
     metric('CPU', sample.cpu),
     ...sample.gpu.map(g => metric('GPU ' + g.index, g.usage,
@@ -745,10 +794,24 @@ function metric(label, value, extra) {
   block.append(track);
   return block;
 }
+let stateETag;
 async function refresh() {
   if (refreshing) return;
   refreshing = true;
-  try { state = await json('/api/state'); render(); }
+  try {
+    const response = await fetch('/api/state?view=metadata', {
+      headers: stateETag ? {'If-None-Match':stateETag} : {}
+    });
+    if (response.status !== 304) {
+      const next = await response.json();
+      if (!response.ok) throw new Error(next.error || response.statusText);
+      state = next;
+      stateETag = response.headers.get('ETag');
+      render();
+    } else if ($('connection').dataset.status === 'disconnected') {
+      render();
+    }
+  }
   catch (error) {
     $('connection').dataset.status = 'disconnected';
     $('connection').textContent = '连接中断';
@@ -837,7 +900,26 @@ form.onsubmit = async event => {
 form.addEventListener('keydown', event => {
   if (event.key === 'Enter' && event.ctrlKey) { event.preventDefault(); form.requestSubmit(); }
 });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) updateElapsedDisplays();
+});
+async function refreshMetrics() {
+  let interval = 5;
+  try {
+    const data = await json('/api/performance?view=latest');
+    if (Number.isFinite(data.interval) && data.interval > 0) interval = data.interval;
+    renderMetrics(data.samples.at(-1));
+  } catch {
+    // Leave the latest available sample visible during a transient disconnect.
+  } finally {
+    setTimeout(refreshMetrics, interval * 1000);
+  }
+}
 refresh();
+refreshMetrics();
 setInterval(refresh, 1500);
+setInterval(() => {
+  for (const id of ['current', 'download']) $(id).firstElementChild?.refreshLogs?.();
+}, 1500);
 </script>
 </html>

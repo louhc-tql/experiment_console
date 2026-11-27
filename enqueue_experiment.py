@@ -4,6 +4,8 @@ import argparse
 import json
 import os
 import re
+import shlex
+from pathlib import Path
 import sys
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -42,6 +44,7 @@ def main():
     parser.add_argument("--session-id", default=os.environ.get("CODEX_THREAD_ID"),
                         help="隔离订阅游标，默认读取 CODEX_THREAD_ID")
     parser.add_argument("--codex-thread-id", help="Windows Codex Desktop 通知按钮的目标会话 ID")
+    parser.add_argument("--reservation-token", help="控制台返回的实验编号领号凭证")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("端口必须在 1 到 65535 之间")
@@ -63,10 +66,15 @@ def main():
     payload["pause_on_failure"] = args.pause_on_failure
     payload["background"] = args.background
     payload["maintenance"] = args.maintenance
+    if args.reservation_token:
+        payload["reservation_token"] = args.reservation_token
     try:
         with urlopen(base + "/api/state?view=client", timeout=5) as response:
             state = json.load(response)
             token = state["token"]
+            if args.reservation_token and state.get("experiment_numbers_supported") is not True:
+                print("未提交任务：控制台尚未加载实验领号支持。", file=sys.stderr)
+                return 1
             if args.maintenance and state.get("maintenance_supported") is not True:
                 print("未提交任务：控制台尚未加载维护任务清理支持，请先安全重启。", file=sys.stderr)
                 return 1
@@ -103,6 +111,13 @@ def main():
             subscribe(args.port, receipt["task_id"], args.session_id)
         except (OSError, ValueError) as error:
             print(f"任务已入队，订阅登记失败：{error}", file=sys.stderr)
+        else:
+            if not args.maintenance:
+                receipt["wait_command"] = shlex.join([
+                    sys.executable, str(Path(__file__).resolve().with_name("task_events.py")),
+                    "--port", str(args.port), "--session-id", args.session_id or "",
+                    "--wait", "30", "--", receipt["task_id"],
+                ])
     print(json.dumps(receipt, ensure_ascii=False))
     return 0
 
