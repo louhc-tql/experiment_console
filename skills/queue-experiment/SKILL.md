@@ -28,7 +28,7 @@ python3 -c 'import json,sys; from task_events import console_event_request; prin
 
 短编号仍是稳定实验标识：配置目录和结果目录按项目的编号约定保留（例如 `experiments/v25/`、`~/report/v25/`），控制台 `# task:` 使用含说明的完整标题。在配置/历史记录或提交留档中明确记录“短编号—完整标题—结果目录—控制台任务ID”的对应关系；恢复任务同时记录原实验标识。若项目另有目录命名约定，遵循该约定并明确对应关系，不因增加显示标题移动或重命名已有产物。提交前检查标题及此对应关系；提交后向用户报告完整标题与任务ID。
 
-解析本技能目录的真实路径，使用相对该目录的 `../../enqueue_experiment.py` 提交启动块一次。工具支持 `--port` 指定控制台端口，默认 7862。以项目 AGENTS.md 和实际部署为准，在入队及后续查询中使用同一端口。将下面工具路径、端口、任务名、工作目录和命令替换成实际值。使用预留编号时，把领号凭证赋给 `reservation_token`。没有采用编号的项目可省略 `--reservation-token`。元数据放在命令前，只有已接入下载交接的任务才添加 `# phase: download`。
+解析本技能目录的真实路径，使用相对该目录的 `../../enqueue_experiment.py` 提交启动块一次。工具支持 `--port` 指定控制台端口，默认 7862。以项目 AGENTS.md 和实际部署为准，在入队及后续查询中使用同一端口。将下面工具路径、端口、任务名、工作目录和命令替换成实际值。使用预留编号时，把领号凭证赋给 `reservation_token`。没有采用编号的项目可省略 `--reservation-token`。元数据放在命令前。需要使用下载槽并行准备数据或执行 CPU／I/O 预处理时，先阅读[下载槽与交接协议](../../docs/download-handoff.md)。
 
 ```bash
 python3 /absolute/console/repository/enqueue_experiment.py --port PORT --reservation-token "$reservation_token" <<'EXPERIMENT'

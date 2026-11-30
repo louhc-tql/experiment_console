@@ -25,6 +25,8 @@ from uuid import uuid4
 from send_notification import notification_request
 from notification_routing import codex_thread_uri
 from codex_session_names import CodexSessionNames
+from queue_resume import GPU_MODES, compute_counts, validate_condition
+from gpu_conditions import evaluate as evaluate_gpu_condition
 from background_policy import next_main_index, resume_task, should_yield, validate_background
 from queue_order import move_pending
 from maintenance_policy import validate_maintenance, remember_run, purge_runs
@@ -130,6 +132,9 @@ class Console:
         self.processes = {}
         self.parked = {}
         self.maintenance_transitions = deque()
+        self.queue_resume_progress = {}
+        self.queue_resume_tick = None
+        self.last_gpu_sample_tick = None
         self.samples = deque(maxlen=HISTORY_SECONDS // SAMPLE_SECONDS)
         self.state = {
             "queue": [], "downloads": [], "history": [], "active": {},
@@ -137,6 +142,7 @@ class Console:
         }
         if self.state_file.exists():
             self.state.update(json.loads(self.state_file.read_text()))
+        self.restore_queue_pause()
         stranded = [task for task in self.state["queue"] if task.get("status") == "waiting"]
         if self.state["active"] or stranded:
             for task in stranded:
@@ -151,7 +157,8 @@ class Console:
                     task.update(status="cancelled", ended=time.time(), detail="服务中断，未闭合阶段耗时未知")
                     self.state["history"].insert(0, task)
             self.state["active"].clear()
-            self.state["paused"] = True
+            if not self.state["paused"]:
+                self.pause_queue("控制台重启时检测到中断任务")
         if self.state["history"] or self.state_file.exists():
             self.save()
 
@@ -204,6 +211,26 @@ class Console:
         self.state["auto_shutdown"] = current["auto_shutdown"]
         self.clear_on_ack = current["clear_notifications_on_ack"]
 
+    def append_event(self, **fields):
+        events = self.state.setdefault("task_events", [])
+        last = self.state.get("last_event_id", events[-1]["event_id"] if events else 0)
+        event = dict(event_id=last + 1, **fields)
+        self.state["last_event_id"] = event["event_id"]
+        events.append(event)
+        return event["event_id"]
+
+    @staticmethod
+    def event_offset(events, cursor):
+        """Find the first event after a cursor, including gaps from watch retention."""
+        low, high = 0, len(events)
+        while low < high:
+            mid = (low + high) // 2
+            if events[mid]["event_id"] <= cursor:
+                low = mid + 1
+            else:
+                high = mid
+        return low
+
     def save(self, state_changed=True):
         # Persist the agent feed in the same replace as task history, before push/email.
         events = self.state.setdefault("task_events", [])
@@ -212,11 +239,11 @@ class Console:
             key = (task["id"], task.get("ended"))
             if key in seen or key[1] is None or task["status"] not in {"completed", "failed", "cancelled"}:
                 continue
-            events.append(dict(event_id=len(events) + 1, task_id=task["id"],
+            self.append_event(task_id=task["id"],
                                name=task.get("name") or task["id"], status=task["status"], ended=key[1],
                                started=task.get("started"),
                                exit_code=task.get("exit_code"), run_id=task.get("run_id"),
-                               stderr=task.get("stderr")))
+                               stderr=task.get("stderr"))
             seen.add(key)
         temporary = self.state_file.with_suffix(".tmp")
         with temporary.open("w", encoding="utf-8") as stream:
@@ -235,7 +262,8 @@ class Console:
             self.maintenance_transitions.popleft()
         events = {}
         rows = [*self.state["history"], *self.state["active"].values(),
-                *self.state["queue"], *self.maintenance_transitions, *self.state.get("task_events", [])]
+                *self.state["queue"], *self.maintenance_transitions,
+                *(event for event in self.state.get("task_events", []) if event.get("kind") != "gpu_watch")]
         for task in rows:
             name = task.get("name", "")
             identity = task.get("run_id") or task.get("task_id") or task.get("id")
@@ -254,7 +282,8 @@ class Console:
         deadline = time.monotonic() + wait
         with self.event_changed:
             while True:
-                events = [event for event in self.state.get("task_events", [])[after:]
+                feed = self.state.get("task_events", [])
+                events = [event for event in feed[self.event_offset(feed, after):]
                           if event["task_id"] in task_ids][:100]
                 remaining = deadline - time.monotonic()
                 if events or remaining <= 0:
@@ -342,6 +371,84 @@ class Console:
         if not reservation or not secrets.compare_digest(reservation["reservation_token"].encode(), token.encode()):
             raise ValueError("实验编号或领号凭证无效")
         return {"number": number, "task_id": reservation.get("task_id")}
+
+    def restore_queue_pause(self):
+        if not self.state["paused"]:
+            self.state.pop("queue_pause", None)
+            return
+        saved = self.state.get("queue_pause")
+        if saved is None and "queue_pause" not in self.state:
+            self.pause_queue("手动暂停")
+            return
+        try:
+            if (not isinstance(saved, dict) or not isinstance(saved.get("id"), str)
+                    or type(saved.get("version")) is not int or saved["version"] < 0
+                    or not isinstance(saved.get("reason"), str)):
+                raise ValueError("暂停记录结构无效")
+            saved["condition"] = validate_condition(saved.get("condition"))
+        except (ValueError, TypeError) as error:
+            self.pause_queue(f"恢复条件无效，已改为手动恢复：{error}")
+            print(self.state["queue_pause"]["reason"], file=sys.stderr, flush=True)
+
+    def pause_queue(self, reason, condition=None):
+        self.state["paused"] = True
+        self.state["queue_pause"] = dict(id=uuid4().hex, version=0, reason=reason,
+                                         condition=condition or {"mode": "manual"})
+        self.queue_resume_progress = {}
+        self.queue_resume_tick = None
+
+    def resume_queue(self):
+        self.state["paused"] = False
+        self.state.pop("queue_pause", None)
+        self.queue_resume_progress = {}
+        self.queue_resume_tick = None
+
+    def queue_resume_view(self):
+        pause = self.state.get("queue_pause")
+        valid = self.queue_resume_tick is not None and time.monotonic() - self.queue_resume_tick <= 2 * SAMPLE_SECONDS
+        progress = {key: self.queue_resume_progress[key] for key in
+                    ("last_sample_at", "satisfied", "elapsed", "free_mib", "compute_processes")
+                    if valid and key in self.queue_resume_progress}
+        return dict(paused=self.state["paused"], pause=pause, progress=progress,
+                    sample_available="last_sample_at" in progress)
+
+    def automatic_queue_resume(self, pause, wall, snapshot=None):
+        if not self.state["paused"] or self.state.get("queue_pause") is not pause:
+            return False
+        notices = self.state.setdefault("queue_resume_notices", [])
+        notices.append({
+            "condition": pause["condition"], "at": wall, "snapshot": snapshot,
+            "codex_thread_id": pause.get("codex_thread_id"),
+        })
+        progress, tick = self.queue_resume_progress, self.queue_resume_tick
+        self.resume_queue()
+        try:
+            self.save()
+        except OSError as error:
+            notices.pop()
+            self.state.update(paused=True, queue_pause=pause)
+            self.queue_resume_progress, self.queue_resume_tick = progress, tick
+            print(f"队列恢复状态保存失败：{error}", file=sys.stderr, flush=True)
+            return False
+        return True
+
+    def evaluate_queue_resume(self, sample, tick, identity):
+        pause = self.state.get("queue_pause")
+        if not self.state["paused"] or not pause or (pause["id"], pause["version"]) != identity:
+            return
+        condition = pause["condition"]
+        if condition["mode"] not in GPU_MODES:
+            return
+        fresh = 0 <= time.monotonic() - tick <= SAMPLE_SECONDS
+        gpu = next((gpu for gpu in sample["gpu"] if gpu["index"] == condition["gpu"]), None) if fresh else None
+        self.queue_resume_tick = tick
+        self.queue_resume_progress, snapshot = evaluate_gpu_condition(
+            condition, self.queue_resume_progress, gpu, sample["at"], tick, 2 * SAMPLE_SECONDS)
+        if snapshot is not None:
+            if time.monotonic() - tick <= SAMPLE_SECONDS:
+                self.automatic_queue_resume(pause, sample["at"], snapshot)
+            else:
+                self.queue_resume_progress = {}
 
     @staticmethod
     def set_pending_hold(task, paused, resume_at):
@@ -432,8 +539,30 @@ class Console:
                 self.set_pending_hold(task, data.get("queue_held"), data.get("queue_resume_at"))
             elif action == "queue_move":
                 move_pending(self.state, data.get("id"), data.get("direction"))
-            elif action == "queue_pause":
-                self.state["paused"] = bool(data["value"])
+            elif action in {"queue_pause", "set_queue_resume"}:
+                if action == "queue_pause" and type(data.get("value")) is not bool:
+                    raise ValueError("队列暂停标志须为布尔值")
+                if action == "queue_pause" and not data["value"]:
+                    self.resume_queue()
+                else:
+                    condition = validate_condition(data.get("condition", {"mode": "manual"}),
+                                                   now=time.time(), gpus=self.fresh_gpus())
+                    thread_id = data.get("codex_thread_id")
+                    if thread_id is not None:
+                        codex_thread_uri(thread_id)
+                    if action == "queue_pause":
+                        self.pause_queue("手动暂停", condition)
+                        if thread_id:
+                            self.state["queue_pause"]["codex_thread_id"] = thread_id
+                    else:
+                        pause = self.state.get("queue_pause")
+                        if (not self.state["paused"] or not pause or pause["id"] != data.get("pause_id")
+                                or pause["version"] != data.get("version")):
+                            raise ValueError("全局暂停或恢复条件已变化，请重新打开编辑")
+                        pause.update(condition=condition, version=pause["version"] + 1,
+                                     codex_thread_id=thread_id)
+                        self.queue_resume_progress = {}
+                        self.queue_resume_tick = None
             elif action == "auto_shutdown":
                 self.apply_settings({"auto_shutdown": data["value"]}, persist=True)
             elif action == "save_settings":
@@ -613,6 +742,9 @@ class Console:
         with self.lock:
             if not self.shutdown_pending:
                 now = time.time()
+                pause = self.state.get("queue_pause")
+                if pause and pause["condition"]["mode"] == "time" and pause["condition"]["at"] <= now:
+                    self.automatic_queue_resume(pause, now)
                 released = False
                 for key in ("queue", "downloads"):
                     for task in self.state[key]:
@@ -836,7 +968,7 @@ class Console:
             elif not purged:
                 self.state["history"].insert(0, task)
             if slot == "main" and status == "failed" and task["pause_on_failure"]:
-                self.state["paused"] = True
+                self.pause_queue(f"任务失败：{task['name']}")
             notify = not purged and status != "saved" and (slot == "main" or status != "completed")
             if notify:
                 self.notifying += 1
@@ -871,10 +1003,12 @@ class Console:
             raise ValueError("无效任务事件确认")
         with self.lock:
             events = self.state.get("task_events", [])
-            if cursor and (cursor > len(events) or events[cursor - 1]["task_id"] != task_id):
+            offset = self.event_offset(events, cursor)
+            if cursor and (not offset or events[offset - 1]["event_id"] != cursor
+                           or events[offset - 1]["task_id"] != task_id):
                 raise ValueError("事件游标不属于此任务")
             changed = False
-            for event in events[:cursor]:
+            for event in events[:offset]:
                 if event["task_id"] == task_id and not event.get("acknowledged"):
                     event["acknowledged"] = True
                     changed = True
@@ -909,22 +1043,15 @@ class Console:
                     self.save()
             time.sleep(2)
 
-    def notify(self, task):
-        status = task["status"]
-        title = f"{LABELS[status]} · {task['name']}"[:200]
-        elapsed = int(task["ended"] - task["started"])
-        message = f"退出码：{task['exit_code']}\n耗时：{elapsed} 秒\n{task['detail']}"
-        with self.lock:
-            event = next((entry for entry in reversed(self.state.get("task_events", []))
-                          if entry["task_id"] == task["id"] and entry["ended"] == task["ended"]), None)
-        body = dict(title=title, message=message, status="interrupted" if status == "cancelled" else status)
+    def push_notification(self, title, message, status, source, event):
+        body = dict(title=title, message=message, status=status)
         if self.notify_source:
             body["source"] = self.notify_source
         workspace = os.environ.get("EXPERIMENT_NOTIFY_WORKSPACE")
         if workspace:
             body["workspace"] = workspace
-        if task.get("codex_thread_id"):
-            body["codex_thread_id"] = task["codex_thread_id"]
+        if source.get("codex_thread_id"):
+            body["codex_thread_id"] = source["codex_thread_id"]
         if event is not None:
             body["notification_id"] = uuid4().hex[:16]
         try:
@@ -938,7 +1065,26 @@ class Console:
             if event is not None and notification_id == body["notification_id"]:
                 with self.lock:
                     event["notification_id"] = notification_id
-                    self.save()
+                    self.save(state_changed=False)
+        return accepted
+
+    def fallback_email(self, title, message):
+        if self.recipient:
+            return self.call_tool([sys.executable, str(TOOLS / "send_email.py"), "--",
+                                   self.recipient, title, message], 45)
+        print("未配置兜底邮件收件人", file=sys.stderr, flush=True)
+        return False
+
+    def notify(self, task):
+        status = task["status"]
+        title = f"{LABELS[status]} · {task['name']}"[:200]
+        elapsed = int(task["ended"] - task["started"])
+        message = f"退出码：{task['exit_code']}\n耗时：{elapsed} 秒\n{task['detail']}"
+        with self.lock:
+            event = next((entry for entry in reversed(self.state.get("task_events", []))
+                          if entry["task_id"] == task["id"] and entry["ended"] == task["ended"]), None)
+        accepted = self.push_notification(title, message, "interrupted" if status == "cancelled" else status,
+                                          task, event)
         ended_at = datetime.fromtimestamp(task["ended"]).time()
         if accepted or daytime(9, 20) <= ended_at <= daytime(18, 30):
             return
@@ -952,17 +1098,56 @@ class Console:
             message += f"\n后续待执行任务：{count} 项"
             if shutdown:
                 message += "\n兜底邮件投递尝试结束后将尝试自动关机。"
-            if self.recipient:
-                self.call_tool([sys.executable, str(TOOLS / "send_email.py"), "--",
-                                self.recipient, title, message], 45)
-            else:
-                print("未配置兜底邮件收件人", file=sys.stderr, flush=True)
+            self.fallback_email(title, message)
             if shutdown:
                 self.call_tool(shutdown_command, 120)
         finally:
             if shutdown:
                 with self.lock:
                     self.shutdown_pending = False
+
+    def fresh_gpus(self):
+        if self.last_gpu_sample_tick is None or time.monotonic() - self.last_gpu_sample_tick > 2 * SAMPLE_SECONDS:
+            return []
+        return self.samples[-1]["gpu"]
+
+    def deliver_queue_resume_notices(self):
+        while True:
+            with self.event_changed:
+                if self.stopping:
+                    return
+                notices = self.state.get("queue_resume_notices", [])
+                if not notices:
+                    self.event_changed.wait(1)
+                    continue
+                notice = notices.pop(0)
+                try:
+                    self.save(state_changed=False)
+                except OSError as error:
+                    notices.insert(0, notice)
+                    print(f"队列恢复通知状态保存失败：{error}", file=sys.stderr, flush=True)
+                    self.event_changed.wait(5)
+                    continue
+            self.notify_queue_resume(notice)
+
+    def notify_queue_resume(self, notice):
+        condition = notice["condition"]
+        gpu = notice["snapshot"]
+        if condition["mode"] == "time":
+            reason = "已到达指定时间"
+        elif condition["mode"] == "gpu_idle":
+            reason = f"GPU {condition['gpu']} 持续空闲 {condition['duration']:g} 秒，检测到 {gpu['compute_processes']} 个计算进程"
+        else:
+            reason = (f"GPU {condition['gpu']} 可用显存 {gpu['free']/1024:.2f} / {gpu['total']/1024:.2f} GiB，"
+                      f"达到 {condition['minimum_mib']/1024:.2f} GiB 并持续 {condition['duration']:g} 秒")
+        at = datetime.fromtimestamp(notice["at"])
+        message = f"{reason}\n触发时间：{at:%Y-%m-%d %H:%M:%S}"
+        try:
+            if not self.push_notification("队列已自动恢复", message, "completed", notice, None):
+                if not daytime(9, 20) <= at.time() <= daytime(18, 30):
+                    self.fallback_email("队列已自动恢复", message)
+        except (OSError, ValueError) as error:
+            print(f"队列恢复通知失败：{error}", file=sys.stderr, flush=True)
 
     def sample(self):
         previous = cpu_ticks()
@@ -980,18 +1165,51 @@ class Console:
                 "at": time.time(), "cpu": round(100 * (total - idle - wait) / max(total, 1), 1),
                 "wait": round(100 * wait / max(total, 1), 1), "gpu": [],
             }
+            with self.lock:
+                pause = self.state.get("queue_pause")
+                condition = pause["condition"] if pause else {}
+                identity = (pause["id"], pause["version"]) if pause else None
             try:
                 output = subprocess.check_output(
-                    ["nvidia-smi", "--query-gpu=index,utilization.gpu,memory.used,memory.total",
+                    ["nvidia-smi", "--query-gpu=index,utilization.gpu,memory.used,memory.total,memory.free,uuid",
                      "--format=csv,noheader,nounits"], timeout=2, stderr=subprocess.DEVNULL, text=True,
                 )
+                gpus = []
                 for line in output.splitlines():
-                    index, usage, used, capacity = map(int, line.split(","))
-                    sample["gpu"].append({"index": index, "usage": usage, "used": used, "total": capacity})
+                    fields = [field.strip() for field in line.split(",")]
+                    if len(fields) != 6:
+                        continue
+                    index, usage, used, capacity, free, gpu_uuid = fields
+                    if not (index.isdigit() and used.isdigit() and capacity.isdigit() and 0 <= int(used) <= int(capacity) and int(capacity) > 0):
+                        continue
+                    gpu = dict(index=int(index), usage=int(usage) if usage.isdigit() else 0,
+                               used=int(used), total=int(capacity), uuid=gpu_uuid)
+                    if free.isdigit():
+                        gpu["free"] = int(free)
+                    gpus.append(gpu)
+                sample["gpu"] = gpus
             except (OSError, subprocess.SubprocessError, ValueError):
                 pass
+            if condition.get("mode") == "gpu_idle" and sample["gpu"]:
+                try:
+                    processes = subprocess.run(
+                        ["nvidia-smi", "--query-compute-apps=gpu_uuid,pid", "--format=csv,noheader,nounits"],
+                        timeout=2, check=True, capture_output=True, text=True)
+                    if processes.stderr.strip():
+                        raise ValueError("GPU 计算进程查询返回诊断信息")
+                    ids = {gpu["uuid"] for gpu in sample["gpu"] if gpu["uuid"].startswith("GPU-")}
+                    counts = compute_counts(processes.stdout, ids)
+                    for gpu in sample["gpu"]:
+                        if gpu["uuid"] in counts:
+                            gpu["compute_processes"] = counts[gpu["uuid"]]
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    pass
+            tick = time.monotonic()
+            sample["at"] = time.time()
+            deadline = max(deadline, tick + 0.5 * SAMPLE_SECONDS)
             with self.lock:
                 self.samples.append(sample)
+                self.last_gpu_sample_tick = tick
                 recorded = False
                 for slot, task in self.state["active"].items():
                     process = self.processes.get(slot)
@@ -1001,8 +1219,14 @@ class Console:
                                 recorded = True
                         except OSError as error:
                             print(f"任务性能采样写入失败：{error}", file=sys.stderr, flush=True)
-                if recorded:
-                    self.save(state_changed=False)
+                try:
+                    current_sample = sample if time.monotonic() - tick <= SAMPLE_SECONDS else {**sample, "gpu": []}
+                    if not self.shutdown_pending and not self.stopping:
+                        self.evaluate_queue_resume(current_sample, tick, identity)
+                    if recorded:
+                        self.save(state_changed=False)
+                except (OSError, ValueError, TypeError, KeyError) as error:
+                    print(f"GPU 恢复采样处理失败：{error}", file=sys.stderr, flush=True)
 
     def logs(self, run_id):
         if not re.fullmatch(r"[0-9a-f]{32}", run_id):
@@ -1035,8 +1259,8 @@ class Console:
     def close(self):
         with self.lock:
             self.stopping = True
-            if self.state["active"] or self.parked:
-                self.state["paused"] = True
+            if (self.state["active"] or self.parked) and not self.state["paused"]:
+                self.pause_queue("控制台停止时仍有任务")
             for process in [*self.processes.values(), *self.parked.values()]:
                 self.stop_group(process)
             self.save()
@@ -1091,6 +1315,8 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                             samples = samples[-1:]
                         payload = {"samples": samples, "interval": SAMPLE_SECONDS,
                                    "retention": HISTORY_SECONDS}
+                        if parse_qs(target.query).get("view") == ["latest"]:
+                            payload["queue_resume"] = console.queue_resume_view()
                         if parse_qs(target.query).get("events") == ["1"]:
                             payload["events"] = console.performance_events(time.time())
                     self.reply(200, payload)
@@ -1099,7 +1325,7 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                         "token": token, "cwd": console.cwd,
                         "background_supported": True, "queue_reorder_supported": True, "queue_hold_supported": True,
                         "queue_cancel_supported": True, "maintenance_supported": True,
-                        "download_resume_supported": True, "history_delete_supported": True, "settings_supported": True, "experiment_numbers_supported": True, "title": console.title or title,
+                        "download_resume_supported": True, "history_delete_supported": True, "settings_supported": True, "queue_resume_supported": True, "experiment_numbers_supported": True, "title": console.title or title,
                     }
                     if target.path == "/api/client" or parse_qs(target.query).get("view") == ["client"]:
                         self.reply(200, capabilities)
@@ -1115,7 +1341,7 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                                 self.reply(304, b"", etag=etag)
                                 return
                             payload = {key: value for key, value in console.state.items()
-                                       if key not in {"task_events", "experiment_numbers"}}
+                                       if key not in {"task_events", "last_event_id", "experiment_numbers", "gpu_watches", "queue_resume_notices"}}
                             payload.update(capabilities, shutdown_pending=console.shutdown_pending)
                             if metadata_only:
                                 payload["codex_session_names"] = names
@@ -1129,6 +1355,12 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                     with console.lock:
                         settings = console.web_settings()
                     self.reply(200, settings)
+                elif target.path == "/api/queue-resume":
+                    if self.headers.get("X-Console-Token") != token:
+                        self.reply(403, {"error": "无效请求令牌"})
+                        return
+                    with console.lock:
+                        self.reply(200, console.queue_resume_view())
                 elif target.path == "/api/task-events":
                     if self.headers.get("X-Console-Token") != token:
                         self.reply(403, {"error": "无效请求令牌"})
@@ -1241,7 +1473,7 @@ def main():
         parser.error(str(error))
 
     with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(console, args.port, args.title, args.performance_title)) as server:
-        for worker in (console.schedule, console.sample, console.clear_acknowledged_notifications):
+        for worker in (console.schedule, console.sample, console.clear_acknowledged_notifications, console.deliver_queue_resume_notices):
             threading.Thread(target=worker, daemon=True).start()
         print(f"{args.title} http://127.0.0.1:{args.port}", flush=True)
         def interrupt(*_args):

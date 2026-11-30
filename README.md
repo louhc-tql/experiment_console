@@ -226,6 +226,10 @@ python windows_notification_listener.py --routes notification-routes.json
 
 等待队列每项右侧的 × 可将普通、空闲和待下载任务移至“已取消”历史。下载完成后仍在等待调度的暂停进程会先终止，下载产物保留。空闲任务原有“保持停止”操作仍用于保存后手动续跑。接口为 `POST /api/action` 的 `queue_cancel`，参数为任务 `id`。后端更新后需重启以启用。
 
+## 主队列条件恢复
+
+暂停主队列后，可在队列顶端选择手动恢复、定时恢复、GPU 空闲或可用显存条件。网页与 Agent 工具共用同一套暂停实例和调度机制。详见[主队列条件恢复](docs/queue-resume.md)。
+
 ## Agent 集成
 
 | 功能 | 启用方式 |

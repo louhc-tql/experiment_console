@@ -33,6 +33,14 @@ def parse_block(block):
     raise ValueError("启动块缺少实验命令")
 
 
+def parse_resume_time(iso_time):
+    if len(iso_time) <= 10:
+        raise ValueError("需要日期和时间")
+    if iso_time.endswith("Z"):
+        iso_time = iso_time[:-1] + "+00:00"
+    return datetime.fromisoformat(iso_time).timestamp()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=7862)
@@ -53,12 +61,7 @@ def main():
     resume_at = None
     if args.resume_at is not None:
         try:
-            iso_time = args.resume_at
-            if len(iso_time) <= 10:
-                raise ValueError
-            if iso_time.endswith("Z"):
-                iso_time = iso_time[:-1] + "+00:00"
-            resume_at = datetime.fromisoformat(iso_time).timestamp()
+            resume_at = parse_resume_time(args.resume_at)
         except (ValueError, OverflowError, OSError):
             parser.error("--resume-at 须使用包含日期和时间的 ISO 8601 格式")
     if not 1 <= args.port <= 65535:

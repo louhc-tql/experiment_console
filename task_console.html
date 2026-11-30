@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{CONSOLE_TITLE}}</title>
 <style>
-:root{--mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;color-scheme:dark;background:#151e2b;color:#f1f5f9;font:15px/1.5 system-ui}
+:root{scrollbar-gutter:stable;--mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;color-scheme:dark;background:#151e2b;color:#f1f5f9;font:15px/1.5 system-ui}
 *{box-sizing:border-box} body{margin:0;display:flex;flex-direction:column;min-height:100vh}
 header,footer{background:#182332;padding:16px 2.7%}
 footer{border-top:1px solid #28374a}
@@ -19,29 +19,36 @@ header strong{font-size:21px}
 .metric small{font-size:11px;margin-left:10px}
 .track{height:2px;margin-top:5px;background:#263542}
 .track span{display:block;height:100%;background:#75a9c6}
-#show-chart{color:#b2c6e0;padding:5px 14px;white-space:nowrap;font-size:13px}
+.performance-actions{display:flex;align-items:center;gap:2px}
+#show-chart{display:inline-flex;align-items:center;padding:4px 6px;color:#acbccc;border-radius:5px}
+#show-chart:hover{color:#e4edf7;background:#334963}
+#show-chart svg{width:16px;height:16px}
 main{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:20px 2.7%;flex:1}
 section{min-width:0}h2{font-size:21px;font-weight:750;letter-spacing:.01em;margin:8px 0 18px}
-.queue-heading{display:grid;grid-template-columns:minmax(0,1fr) minmax(230px,.9fr);grid-template-rows:auto auto;column-gap:18px;align-items:start;margin-bottom:14px}
-.queue-heading h2{grid-column:1;grid-row:1;margin:0}
-.queue-heading>.controls{grid-column:1;grid-row:2;margin:10px 0 0}
-.download-slot{grid-column:2;grid-row:1 / 3;min-width:0;position:relative;border:1px dashed #40506880;border-radius:8px;padding:7px 10px;align-self:stretch;background:#111b2540}
-.download-slot.has-work{grid-column:1 / -1;grid-row:3;margin-top:8px}
+.queue-section{container-type:inline-size}
+.queue-heading{display:grid;grid-template-columns:minmax(230px,1fr) clamp(220px,36%,300px);gap:10px 18px;align-items:start;margin-bottom:14px}
+.queue-heading:has(.download-slot.has-work){grid-template-columns:minmax(230px,.75fr) minmax(230px,1.25fr)}
+.queue-heading-main{display:flex;flex-direction:column;align-items:flex-start;gap:10px;min-width:0}
+.queue-heading-main h2,.queue-heading-main>.controls{margin:0}
+.download-slot{min-width:0;position:relative;border:1px dashed #40506880;border-radius:8px;padding:7px 10px;background:#111b2540}
+@container (max-width:490px){.queue-heading,.queue-heading:has(.download-slot.has-work){grid-template-columns:minmax(0,1fr)}}
 .download-slot-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
 #download-status{font-size:12px;color:#b4bfce;white-space:nowrap}
-#download-queue{font:12px/1.4 system-ui;min-width:0;max-width:145px;width:50%;padding:3px 5px;background:#0f1926;color:#bac5d4;border:1px solid #43546b;border-radius:5px}
+#download-queue-trigger{font-size:12px;padding:3px 7px;margin:0;white-space:nowrap}
+#download-queue-panel{position:fixed;inset:auto;margin:0;width:min(620px,calc(100% - 16px));max-height:var(--download-panel-height,60vh);overflow:auto;padding:10px;border:1px solid #43546b;border-radius:8px;background:#182332;color:inherit;box-shadow:0 6px 20px #050b1490}
+#download-queue-title{font-size:14px;margin:0 0 8px}
 #download article{background:transparent;border:0;box-shadow:none;border-radius:0;padding:5px 0 0;margin:0}
 .download-task-line{display:flex;align-items:center;gap:7px;min-width:0}
 .download-task-line strong{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .download-task-line .badge{font-size:11px;padding:3px 6px;margin:0;flex:none}
 .download-task-actions{display:flex;align-items:center;gap:5px;margin-top:5px}
 .download-task-actions .download-runtime{font:11px/1.4 var(--mono);color:#b3becd;margin-right:auto;white-space:nowrap}
-.download-slot button{font-size:12px;padding:3px 7px;border-radius:5px;margin:0}
+.download-task-actions>button{font-size:12px;padding:3px 7px;border-radius:5px;margin:0}
 .download-output{position:relative;flex:none;font-size:12px;color:#b3becd}
 .download-output>summary{white-space:nowrap}
 .download-output>div{position:absolute;top:calc(100% + 8px);right:0;width:min(480px,85vw);padding:12px;background:#1d2939;border:1px solid #43546b;border-radius:8px;box-shadow:0 8px 24px #050b1459;z-index:5}
 .download-output pre{font-size:12px}
-@media(max-width:520px){.queue-heading{grid-template-columns:minmax(0,1fr);row-gap:8px}.download-slot{grid-column:1;grid-row:3;padding:6px}.download-slot-head{gap:4px}#download-queue{max-width:95px}.download-task-actions{flex-wrap:wrap}.download-task-actions .download-runtime{width:100%}}
+@container (max-width:490px){.download-slot{padding:6px}.download-slot-head{gap:4px}.download-task-actions{flex-wrap:wrap}.download-task-actions .download-runtime{width:100%}}
 #history{max-height:56vh;overflow:auto;padding-right:5px}
 article,details.card,.empty{border:1px solid #40506880;border-radius:11px;background:#1d2939;padding:20px 22px;margin-bottom:14px;box-shadow:0 3px 12px #050b1426,inset 0 1px 0 #ffffff03}
 details.card>summary{padding:4px 0;line-height:1.8;list-style:none}
@@ -88,6 +95,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b28;padding:12px 
 .history-result{display:inline-flex;gap:5px;align-items:baseline;justify-content:flex-end;margin-left:auto;white-space:nowrap;text-align:right}
 .history-exit-code{display:inline-block;width:3ch;font-variant-numeric:tabular-nums;text-align:left}
 .history-status .badge{display:flex;align-items:center;margin:0}
+.history-status .badge.failed{padding-inline:calc(11px + .5em)}
 .history-status input{align-self:center}
 .history-meta{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;margin:6px 0}
 .history-times{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px 14px;margin-left:auto}
@@ -120,6 +128,20 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b28;padding:12px 
 .badge{display:inline-block;padding:6px 11px;border:1px solid #ffffff08;border-radius:8px;margin-right:10px;background:#284558;color:#c4e4f4;font-size:13px;font-weight:600;line-height:1.4;vertical-align:middle;white-space:nowrap}
 .queue-list{container-type:inline-size;min-width:0}
 .queued-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:6px 10px;padding:8px 10px;margin-bottom:6px}
+.queue-resume-card{border-color:#80684980;background:#27272b;grid-template-columns:auto minmax(0,1fr)}
+.queue-resume-icon{display:grid;place-items:center;width:22px;color:#dcc69e}
+.queue-resume-icon svg{width:17px;height:17px}
+.queue-resume-card .queue-details-toggle{width:100%;display:flex;justify-content:space-between;gap:8px}
+.queue-resume-card .queue-details{grid-column:2}
+.queue-resume-form:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:8px 12px;padding-top:4px}
+.queue-resume-edit-fields{display:grid;min-width:0;gap:8px}
+.queue-resume-modes,.queue-resume-fields{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
+.queue-resume-form fieldset{margin:0;border:0;padding:0;min-width:0}
+.queue-resume-form input:not([type=radio]),.queue-resume-form select{max-width:100%;padding:4px 6px}
+.queue-resume-fields label:not([hidden]){display:grid;gap:3px;max-width:100%}
+.queue-resume-form .controls{margin:0;flex-wrap:nowrap;white-space:nowrap}
+.queue-resume-form .controls button{margin:0;padding:5px 8px}
+.queue-resume-error{margin:0;color:#ffc3ce}
 .queue-number{grid-column:1;width:var(--queue-number-width);text-align:right;color:#a6b9ca;font:12px var(--mono);font-variant-numeric:tabular-nums}
 .queue-info{grid-column:2;min-width:0;display:grid;gap:2px;overflow-wrap:anywhere}
 .queue-title-line,.queue-meta{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px;min-width:0}
@@ -145,7 +167,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b28;padding:12px 
 .queue-details dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 8px;margin:4px 0;font-size:12px}
 .queue-details dd{margin:0;overflow-wrap:anywhere}
 .task-heading .badge{padding:8px 16px;font-size:13px;font-weight:700}
-.codex-source{display:block;color:#9bc8f1;font-size:12px;font-weight:normal;overflow-wrap:anywhere}.codex-source:hover{text-decoration:underline}
+.codex-source{display:block;width:fit-content;max-width:100%;color:#9bc8f1;font-size:12px;font-weight:normal;overflow-wrap:anywhere}.codex-source:hover{text-decoration:underline}
 .queue-actions{grid-column:3;display:flex;align-items:center;justify-self:end;gap:6px;max-width:100%;min-width:0;cursor:default}
 .queue-action-group{display:flex;flex:none;align-items:center;gap:3px}
 .queue-action-group+.queue-action-group{border-left:1px solid #43546b;padding-left:6px}
@@ -159,7 +181,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b28;padding:12px 
 @container (max-width:650px){.queue-actions{grid-column:2 / -1;flex-wrap:wrap;justify-content:flex-end}}
 @container (max-width:490px){.queue-actions,.queue-plan:not([hidden]){grid-column:1 / -1}}
 @container (max-width:315px){.queue-actions{grid-column:1 / -1;gap:4px}}
-.queue-sort-note{margin:8px 0;color:#a6b9ca;font-size:12px}.download-order{margin-top:8px}
+@container (min-width:460px){#download-order .queue-actions{grid-column:3;flex-wrap:nowrap}}
+.queue-sort-note{margin:8px 0;color:#a6b9ca;font-size:12px}
 .badge.completed{background:#51432c;color:#f0d59b}
 .badge.failed{background:#512f3b;color:#f1b3be}
 .badge.saved{background:#384b64;color:#c0d2eb}
@@ -186,7 +209,14 @@ canvas{width:100%;height:230px}
 </style>
 <header>
   <strong id="console-title">{{CONSOLE_TITLE}}</strong>
-  <div id="performance"><div id="metrics">正在采样…</div><a id="show-chart" href="/performance" target="_blank" rel="noopener">历史曲线 ↗</a></div>
+  <div id="performance">
+    <div id="metrics">正在采样…</div>
+    <div class="performance-actions">
+      <a id="show-chart" href="/performance" target="_blank" rel="noopener" aria-label="性能监测历史曲线（新标签页）" title="性能监测历史曲线">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 2.5v11h11M5 10l2.5-3 2.5 1.5L13 4"/></svg>
+      </a>
+    </div>
+  </div>
   <div class="header-status">
     <button type="button" id="open-settings" disabled>设置</button>
     <span id="connection" data-status="connecting" role="status">正在连接</span>
@@ -215,21 +245,27 @@ canvas{width:100%;height:230px}
     </div>
     <button type="button" id="history-edit" aria-expanded="false" aria-controls="history-controls">编辑</button>
   </div><div id="history"></div></section>
-  <section>
+  <section class="queue-section">
     <div class="queue-heading">
-      <h2 id="queue-title">执行与队列</h2>
-      <div class="controls">
-        <button id="pause-queue">暂停后续执行</button><button id="resume-queue">继续队列</button>
+      <div class="queue-heading-main">
+        <h2 id="queue-title">执行与队列</h2>
+        <div class="controls">
+          <button id="pause-queue">暂停后续执行</button><button id="resume-queue">继续队列</button>
+        </div>
       </div>
       <div id="download-slot" class="download-slot">
         <div class="download-slot-head">
           <span id="download-status">下载槽 · 空闲</span>
-          <select id="download-queue" aria-label="查看待下载任务"><option>待下载 0 项</option></select>
+          <button type="button" id="download-queue-trigger" popovertarget="download-queue-panel">待下载 0 项</button>
         </div>
-        <div id="download"></div><details class="download-order"><summary>调整待下载顺序</summary><div id="download-order" class="queue-list"></div></details>
+        <div id="download"></div>
+        <section id="download-queue-panel" popover aria-labelledby="download-queue-title">
+          <h3 id="download-queue-title">待下载队列</h3>
+          <div id="download-order" class="queue-list"></div>
+        </section>
       </div>
     </div>
-    <div id="current"></div><p id="queue-sort-note" class="queue-sort-note"></p><div id="queue" class="queue-list"></div>
+    <div id="current"></div><div id="queue-resume-card"></div><p id="queue-sort-note" class="queue-sort-note"></p><div id="queue" class="queue-list"></div>
     <section id="background-section" aria-label="空闲任务" hidden><h3>空闲任务</h3><p class="muted">仅主队列空闲时运行。普通任务到来后请求保存，待当前工作完成并释放资源再让出；自动让出后会续跑，手动保存后保持停止。</p><div id="background" class="queue-list"></div></section>
   </section>
 </main>
@@ -580,8 +616,8 @@ function historical(task) {
   }
   return details;
 }
-function maintenanceControl(task) {
-  const label=node('label', ' 维护任务（成功后清理）');
+function maintenanceControl(task, text = '维护任务（成功后清理）') {
+  const label=node('label', ' ' + text);
   label.title='仅清理控制台自身的记录与运行目录；失败、取消和保存待续跑保留';
   const check=node('input');check.type='checkbox';check.checked=!!task.maintenance;
   check.disabled=state.maintenance_supported!==true;
@@ -679,8 +715,8 @@ function downloadCard(task) {
       logs(task, outputArea, '', false);
     }
   };
-  const maintenance=maintenanceControl(task);
-  controls.append(runtime, pause, cancel, maintenance, output);
+  const maintenance=maintenanceControl(task, '维护任务');
+  controls.append(runtime, maintenance, pause, cancel, output);
   card.append(heading, controls);
   card.updateTask = next => {
     task = next;
@@ -720,21 +756,25 @@ document.addEventListener('keydown', event => {
     document.querySelectorAll('.download-output[open]').forEach(output => { output.open = false; });
   }
 });
-function renderDownloadQueue(tasks) {
-  const select = $('download-queue');
-  const signature = JSON.stringify(tasks.map(task => [task.id,task.name]));
-  if (select.dataset.signature === signature) return;
-  select.dataset.signature = signature;
-  const options = [node('option', '待下载 ' + tasks.length + ' 项')];
-  options[0].value = '';
-  tasks.forEach((task, index) => {
-    const option = node('option', (index + 1) + ' · ' + task.name);
-    option.value = task.id;
-    options.push(option);
-  });
-  select.replaceChildren(...options);
-  select.disabled = tasks.length === 0;
+const downloadQueueTrigger = $('download-queue-trigger');
+const downloadQueuePanel = $('download-queue-panel');
+function positionDownloadQueue() {
+  if (!downloadQueuePanel.matches(':popover-open')) return;
+  const anchor = downloadQueueTrigger.getBoundingClientRect();
+  const viewport = document.documentElement;
+  const below = viewport.clientHeight - anchor.bottom - 14;
+  const above = anchor.top - 14;
+  const openAbove = below < 180 && above > below;
+  downloadQueuePanel.style.setProperty('--download-panel-height',
+    Math.max(0, Math.min(viewport.clientHeight * .65, openAbove ? above : below)) + 'px');
+  downloadQueuePanel.style.left = Math.max(8, Math.min(anchor.right - downloadQueuePanel.offsetWidth,
+    viewport.clientWidth - downloadQueuePanel.offsetWidth - 8)) + 'px';
+  downloadQueuePanel.style.top = (openAbove ? anchor.top - downloadQueuePanel.offsetHeight - 6 : anchor.bottom + 6) + 'px';
 }
+downloadQueuePanel.addEventListener('toggle', positionDownloadQueue);
+new ResizeObserver(positionDownloadQueue).observe(downloadQueuePanel);
+window.addEventListener('resize', positionDownloadQueue);
+window.addEventListener('scroll', positionDownloadQueue, {passive:true});
 function renderActive(parent, task, slot) {
   if (!task) {
     parent.replaceChildren();
@@ -875,8 +915,7 @@ function queueHoldControls(task, date) {
     input.setAttribute('aria-label', '恢复时间（本机，可留空）');
     input.title = '恢复时间（本机，可留空）';
     input.dataset.queueAction = 'plan';
-    input.value = date ? new Date(date.getTime() - date.getTimezoneOffset() * 60000)
-      .toISOString().slice(0, -1) : '';
+    input.value = date ? localDatetimeValue(date) : '';
     input.defaultValue = input.value;
     const save = node('button', '保存');
     save.type = 'submit';
@@ -1053,8 +1092,201 @@ function renderQueue(container, tasks, empty, options = {}) {
   container.dataset.signature = signature;
 }
 
+const queueResumeCard = $('queue-resume-card');
+let queueResumeTelemetry;
+let queueResumeGpus = [];
+const formatGiB = mib => (mib / 1024).toLocaleString(undefined, {maximumFractionDigits:3});
+function localDatetimeValue(date) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, -1);
+}
+function buildQueueResumeCard(pause) {
+  const card = node('article', null, 'queued-item queue-resume-card');
+  card.dataset.pauseId = pause.id;
+  const icon = node('span', null, 'queue-resume-icon');
+  icon.append(queueMoveIcon('pause'));
+  const info = node('div', null, 'queue-info');
+  const line = node('div', null, 'queue-title-line');
+  const title = node('button', '', 'queue-details-toggle');
+  title.type = 'button';
+  title.setAttribute('aria-controls', 'queue-resume-editor');
+  title.setAttribute('aria-expanded', 'false');
+  line.append(title);
+  const detail = node('small', null, 'muted queue-resume-status');
+  info.append(line, detail);
+  const editor = node('form', null, 'queue-details queue-resume-form');
+  editor.id = 'queue-resume-editor';
+  editor.hidden = true;
+  const modes = node('fieldset', null, 'queue-resume-modes');
+  modes.setAttribute('aria-label', '恢复方式');
+  for (const [value, text] of [['manual','仅手动恢复'], ['time','到达指定时间'],
+    ['gpu_idle','GPU 空闲'], ['gpu_memory','GPU 可用显存达到阈值']]) {
+    const label = node('label', ' ' + text);
+    const radio = node('input');
+    radio.type = 'radio'; radio.name = 'mode'; radio.value = value;
+    label.prepend(radio);
+    modes.append(label);
+  }
+  function field(name, text, type) {
+    const label = node('label', text);
+    const input = type ? node('input') : node('select');
+    input.name = name;
+    if (type) input.type = type;
+    if (type === 'number' || type === 'datetime-local') input.step = 'any';
+    if (name === 'duration') input.min = 0;
+    if (name === 'minimum') input.min = 1 / 1024;
+    label.append(input);
+    return label;
+  }
+  const at = field('at','恢复时间（本机）','datetime-local');
+  const gpu = field('gpu','目标 GPU');
+  const duration = field('duration','持续时间（秒）','number');
+  const minimum = field('minimum','最低可用显存（GiB）','number');
+  const fields = node('div', null, 'queue-resume-fields');
+  fields.append(at, gpu, minimum, duration);
+  const risk = node('small','此条件允许在其他 GPU 计算进程仍运行时恢复队列。','muted');
+  const error = node('p', null, 'queue-resume-error');
+  error.setAttribute('role', 'status');
+  const controls = node('div', null, 'controls');
+  const close = button('取消', () => setOpen(false));
+  const save = node('button', '保存条件', 'primary');
+  save.type = 'submit';
+  controls.append(close, save);
+  const editFields = node('div', null, 'queue-resume-edit-fields');
+  editFields.append(modes, fields, risk, error);
+  editor.append(editFields, controls);
+  card.append(icon, info, editor);
+  let editingVersion;
+  function setOpen(open) {
+    editor.hidden = !open;
+    title.setAttribute('aria-expanded', String(open));
+    if (!open) return;
+    const current = state.queue_pause;
+    editingVersion = current.version;
+    const condition = current.condition;
+    editor.elements.mode.value = condition.mode;
+    editor.elements.at.value = condition.at ? localDatetimeValue(new Date(condition.at * 1000)) : '';
+    syncGpus(condition.gpu);
+    editor.elements.duration.value = condition.duration ?? 15;
+    editor.elements.minimum.value = condition.minimum_mib ? condition.minimum_mib / 1024 : '';
+    error.textContent = '';
+    syncFields();
+  }
+  function syncGpus(preferred = editor.elements.gpu.value) {
+    const select = editor.elements.gpu;
+    const options = [...queueResumeGpus];
+    if (preferred !== '' && preferred != null && !options.some(gpu => String(gpu.index) === String(preferred))) {
+      options.push({index:preferred});
+    }
+    const signature = JSON.stringify(options.map(gpu => [gpu.index, gpu.total]));
+    if (select.dataset.signature !== signature) {
+      select.replaceChildren(...options.map(gpu => {
+        const option = node('option', 'GPU ' + gpu.index + (gpu.total ? '' : ' · 暂无采样'));
+        option.value = gpu.index;
+        return option;
+      }));
+      select.dataset.signature = signature;
+    }
+    if (preferred !== '' && preferred != null && select.value !== String(preferred)) select.value = preferred;
+  }
+  function syncFields() {
+    const mode = editor.elements.mode.value;
+    const isGpu = mode === 'gpu_idle' || mode === 'gpu_memory';
+    for (const [label, enabled] of [[at,mode === 'time'],[gpu,isGpu],[duration,isGpu],[minimum,mode === 'gpu_memory']]) {
+      label.hidden = !enabled;
+      label.lastElementChild.disabled = !enabled;
+      label.lastElementChild.required = enabled;
+    }
+    risk.hidden = mode !== 'gpu_memory';
+    const selected = queueResumeGpus.find(gpu => String(gpu.index) === editor.elements.gpu.value);
+    if (selected) editor.elements.minimum.max = selected.total / 1024;
+    else editor.elements.minimum.removeAttribute('max');
+  }
+  editor.addEventListener('change', event => {
+    if (event.target.name === 'mode' || event.target.name === 'gpu') syncFields();
+  });
+  title.onclick = () => setOpen(editor.hidden);
+  card.onclick = event => {
+    if (!event.target.closest('button, form, a') && !window.getSelection()?.toString()) setOpen(editor.hidden);
+  };
+  editor.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    save.disabled = true;
+    error.textContent = '';
+    try {
+      const mode = editor.elements.mode.value;
+      const condition = {mode};
+      if (mode === 'time') {
+        condition.at = resumeTimestamp(editor.elements.at);
+        if (!(condition.at > Date.now() / 1000)) throw Error('请选择未来的恢复时间');
+      } else if (mode === 'gpu_idle' || mode === 'gpu_memory') {
+        if (!editor.elements.gpu.value) throw Error('暂无可选 GPU，请等下一次采样');
+        condition.gpu = Number(editor.elements.gpu.value);
+        condition.duration = editor.elements.duration.valueAsNumber;
+        if (mode === 'gpu_memory') condition.minimum_mib = Math.ceil(editor.elements.minimum.valueAsNumber * 1024);
+      }
+      await action({action:'set_queue_resume', pause_id:pause.id, version:editingVersion, condition});
+      setOpen(false);
+      if (title.isConnected) title.focus({preventScroll:true});
+    } catch (failure) {
+      error.textContent = failure.message;
+    } finally {
+      save.disabled = false;
+    }
+  };
+  card.syncQueueResume = current => {
+    if (editor.hidden) return;
+    syncGpus();
+    syncFields();
+    if (current.version !== editingVersion && !save.disabled) {
+      error.textContent = '恢复条件已被其他页面修改。草稿已保留，可取消后重新打开。';
+    }
+  };
+  return card;
+}
+function renderQueueResume() {
+  const pause = state?.queue_pause;
+  if (!state?.paused || !pause || !state.queue_resume_supported) {
+    if (queueResumeCard.firstChild) queueResumeCard.replaceChildren();
+    return;
+  }
+  let card = queueResumeCard.firstElementChild;
+  if (card?.dataset.pauseId !== pause.id) {
+    card = buildQueueResumeCard(pause);
+    queueResumeCard.replaceChildren(card);
+  }
+  const condition = pause.condition;
+  const {mode, gpu, duration, minimum_mib, at} = condition;
+  const current = queueResumeTelemetry;
+  const progress = current?.pause?.id === pause.id && current.pause.version === pause.version
+    ? current.progress : {};
+  let title, detail;
+  if (mode === 'time') {
+    title = new Date(at * 1000).toLocaleString() + ' 自动恢复队列';
+    const seconds = Math.max(0, Math.ceil(at - Date.now() / 1000));
+    detail = seconds ? '距恢复还有 ' + Math.ceil(seconds / 60) + ' 分钟' : '等待控制台解除暂停';
+  } else if (mode === 'gpu_idle' || mode === 'gpu_memory') {
+    title = mode === 'gpu_idle' ? 'GPU ' + gpu + ' 持续空闲 ' + duration + ' 秒后恢复队列'
+      : 'GPU ' + gpu + ' 可用显存达到 ' + formatGiB(minimum_mib) + ' GiB 后恢复队列';
+    if (progress.last_sample_at == null) detail = '暂无有效 GPU 采样';
+    else {
+      detail = mode === 'gpu_idle' ? '当前检测到 ' + progress.compute_processes + ' 个计算进程'
+        : '当前可用 ' + formatGiB(progress.free_mib) + ' GiB · 需持续满足 ' + duration + ' 秒';
+      if (progress.satisfied) detail += ' · 已持续满足 ' + Math.floor(progress.elapsed) + ' / ' + duration + ' 秒';
+    }
+  } else title = '只在手动恢复时继续队列';
+  const next = [detail, pause.reason === '手动暂停' ? null : pause.reason].filter(Boolean).join(' · ');
+  const titleNode = card.querySelector('.queue-details-toggle');
+  const detailNode = card.querySelector('.queue-resume-status');
+  if (titleNode.textContent !== title) titleNode.textContent = title;
+  if (detailNode.textContent !== next) detailNode.textContent = next;
+  detailNode.hidden = !next;
+  card.syncQueueResume(pause);
+}
+
 function render() {
   const {history, downloads, active: running, queue, paused} = state;
+  renderQueueResume();
   if (suspendedQueuePlans.size) {
     const waitingIds = new Set([...queue, ...downloads].map(task => task.id));
     for (const id of suspendedQueuePlans.keys()) if (!waitingIds.has(id)) suspendedQueuePlans.delete(id);
@@ -1089,8 +1321,10 @@ function render() {
   $('download-slot').classList.toggle('has-work', Boolean(running.download || downloads.length));
   $('download-status').textContent = '下载槽 · ' + (running.download ? '占用中' : '空闲');
   renderActive($('download'), running.download, 'download');
-  renderDownloadQueue(downloads);
+  const downloadCount = '待下载 ' + downloads.length + ' 项';
+  if (downloadQueueTrigger.textContent !== downloadCount) downloadQueueTrigger.textContent = downloadCount;
   renderQueue($('download-order'), downloads, () => node('p','暂无等待下载任务','muted'));
+  positionDownloadQueue();
   $('queue-sort-note').textContent = state.queue_reorder_supported === true ? '可调整各组等待顺序；普通任务优先于空闲任务，不影响当前运行。' : '当前后端尚未加载队列排序接口，更新代码后需重启控制台启用。';
   renderActive($('current'), running.main, 'main');
   updateElapsedDisplays();
@@ -1256,9 +1490,15 @@ async function refreshMetrics() {
   try {
     const data = await json('/api/performance?view=latest');
     if (Number.isFinite(data.interval) && data.interval > 0) interval = data.interval;
-    renderMetrics(data.samples.at(-1));
+    const sample = data.samples.at(-1);
+    renderMetrics(sample);
+    queueResumeTelemetry = data.queue_resume;
+    queueResumeGpus = sample?.gpu || [];
+    renderQueueResume();
   } catch {
-    // Leave the latest available sample visible during a transient disconnect.
+    queueResumeTelemetry = undefined;
+    renderQueueResume();
+    // Leave the latest available performance chart sample visible during a transient disconnect.
   } finally {
     setTimeout(refreshMetrics, interval * 1000);
   }
