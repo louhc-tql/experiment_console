@@ -26,6 +26,7 @@ section{min-width:0}h2{font-size:21px;font-weight:750;letter-spacing:.01em;margi
 .queue-heading h2{grid-column:1;grid-row:1;margin:0}
 .queue-heading>.controls{grid-column:1;grid-row:2;margin:10px 0 0}
 .download-slot{grid-column:2;grid-row:1 / 3;min-width:0;position:relative;border:1px dashed #40506880;border-radius:8px;padding:7px 10px;align-self:stretch;background:#111b2540}
+.download-slot.has-work{grid-column:1 / -1;grid-row:3;margin-top:8px}
 .download-slot-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
 #download-status{font-size:12px;color:#b4bfce;white-space:nowrap}
 #download-queue{font:12px/1.4 system-ui;min-width:0;max-width:145px;width:50%;padding:3px 5px;background:#0f1926;color:#bac5d4;border:1px solid #43546b;border-radius:5px}
@@ -40,7 +41,7 @@ section{min-width:0}h2{font-size:21px;font-weight:750;letter-spacing:.01em;margi
 .download-output>summary{white-space:nowrap}
 .download-output>div{position:absolute;top:calc(100% + 8px);right:0;width:min(480px,85vw);padding:12px;background:#1d2939;border:1px solid #43546b;border-radius:8px;box-shadow:0 8px 24px #050b1459;z-index:5}
 .download-output pre{font-size:12px}
-@media(max-width:520px){.queue-heading{grid-template-columns:minmax(0,1fr) minmax(160px,1fr);column-gap:8px}.download-slot{padding:6px}.download-slot-head{gap:4px}#download-queue{max-width:95px}.download-task-actions{flex-wrap:wrap}.download-task-actions .download-runtime{width:100%}}
+@media(max-width:520px){.queue-heading{grid-template-columns:minmax(0,1fr);row-gap:8px}.download-slot{grid-column:1;grid-row:3;padding:6px}.download-slot-head{gap:4px}#download-queue{max-width:95px}.download-task-actions{flex-wrap:wrap}.download-task-actions .download-runtime{width:100%}}
 #history{max-height:56vh;overflow:auto;padding-right:5px}
 article,details.card,.empty{border:1px solid #40506880;border-radius:11px;background:#1d2939;padding:20px 22px;margin-bottom:14px;box-shadow:0 3px 12px #050b1426,inset 0 1px 0 #ffffff03}
 details.card>summary{padding:4px 0;line-height:1.8;list-style:none}
@@ -96,16 +97,69 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b28;padding:12px 
 .history-log-heading{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0 4px}
 .history-log-heading button,.review-actions button{padding:4px 9px}
 .log-area pre{margin:0 0 6px}
-.command-controls .command-options{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px 14px;margin-left:auto}
+.enqueue-footer{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:8px 16px;margin-top:8px}
+.enqueue-footer-side{grid-column:2;display:grid;justify-items:end;gap:4px}
+.enqueue-footer-side small{text-align:right}
+.command-options{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px 14px}
+@media(max-width:760px){.enqueue-footer{grid-template-columns:minmax(0,1fr)}.enqueue-footer-side{grid-column:1}}
+.enqueue-mode:not([hidden]){display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:4px 10px}
+.enqueue-mode fieldset{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}
+.enqueue-mode-detail{grid-column:2;display:flex;align-items:center;min-width:0;min-height:36px;font-size:13px;line-height:20px}
+.enqueue-mode-detail small{font:inherit}
+#enqueue-resume-time:not([hidden]){display:flex;align-items:center;gap:8px;min-width:0;font:inherit;color:#b3becd}
+#enqueue-resume-time input{box-sizing:border-box;min-width:0;height:36px;padding:4px 8px}
+.enqueue-mode fieldset{position:relative;border:0;margin:0;padding:0;min-width:0}
+.enqueue-mode fieldset input{position:absolute;opacity:0;width:1px;height:1px}
+.enqueue-mode fieldset label{cursor:pointer}
+.enqueue-mode fieldset label span{display:block;padding:6px 9px;border-radius:6px}
+.enqueue-mode fieldset input:checked+span{background:#304659;color:#eef5fc}
+.enqueue-mode fieldset input:focus-visible+span{outline:2px solid #83e2ce;outline-offset:2px}
 .command-row button{margin:0;min-width:clamp(104px,14vw,184px);padding:16px 22px;background:linear-gradient(145deg,#337b69,#225b50);border-color:#5b9b85;color:#f0fff8;font-size:18px;font-weight:700;border-radius:10px;box-shadow:inset 0 1px 0 #b9f6dc26,0 3px 12px #071a1633}
 .command-row button:hover:not(:disabled){background:#2b856f}
 .command-row button:focus-visible{outline:2px solid #9cebd6;outline-offset:2px}
 .badge{display:inline-block;padding:6px 11px;border:1px solid #ffffff08;border-radius:8px;margin-right:10px;background:#284558;color:#c4e4f4;font-size:13px;font-weight:600;line-height:1.4;vertical-align:middle;white-space:nowrap}
-.queued-item{display:flex;align-items:center;gap:10px;min-height:52px;padding:12px 16px}
-.task-heading .badge,.queue-number{padding:8px 16px;font-size:13px;font-weight:700}
-.queue-number{flex:none;min-width:3.4em;margin:0;text-align:center;background:#4b3b60;color:#fff}
+.queue-list{container-type:inline-size;min-width:0}
+.queued-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:6px 10px;padding:8px 10px;margin-bottom:6px}
+.queue-number{grid-column:1;width:var(--queue-number-width);text-align:right;color:#a6b9ca;font:12px var(--mono);font-variant-numeric:tabular-nums}
+.queue-info{grid-column:2;min-width:0;display:grid;gap:2px;overflow-wrap:anywhere}
+.queue-title-line,.queue-meta{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px;min-width:0}
+.queue-meta>*+*::before{content:'·';margin-right:8px;color:#8498ae}
+.queue-preview,.queue-info .codex-source{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.queue-preview{font:12px/1.5 var(--mono);color:#c1cfdf}
+.queue-hold-status{color:#dcc69e}
+.queued-item{cursor:pointer}
+.queue-title-line .queue-details-toggle{display:block;border:0;background:none;color:inherit;font:inherit;font-weight:700;text-align:left;padding:0;margin:0;max-width:100%;overflow-wrap:anywhere;cursor:pointer}
+.queue-title-line .queue-details-toggle:hover:not(:disabled){background:none}
+.queue-details-toggle::after{content:' ▸';color:#a6b9ca;font-size:12px}
+.queue-details-toggle[aria-expanded=true]::after{content:' ▾'}
+.queue-details{grid-column:2 / -1;cursor:default}
+.queue-scheduling{position:relative}
+.queue-scheduling{gap:8px}
+.queue-scheduling small{white-space:nowrap;font-size:13px}
+.queue-plan:not([hidden]){grid-column:2 / -1;justify-self:end;display:flex;align-items:center;min-width:0;max-width:100%;box-sizing:border-box;border:1px solid #43546b;border-radius:7px;background:#0f1926;overflow:hidden;cursor:default}
+.queue-plan input{font-size:12px;height:30px;padding:3px 6px;min-width:0;border:0;border-radius:0;background:transparent}
+.queue-plan input:focus-visible,.queue-plan button:focus-visible{outline:1px solid #83e2ce;outline-offset:-2px}
+.queue-plan button{height:30px;margin:0;padding:3px 7px;flex:none;font-size:12px;border:0;border-left:1px solid #43546b;border-radius:0}
+.queue-plan-notice{position:absolute;right:0;bottom:calc(100% + 4px);width:max-content;max-width:min(250px,60vw);white-space:normal!important;background:#3c3123;color:#ffdda7;border:1px solid #806849;border-radius:6px;padding:5px 7px;z-index:2;pointer-events:none}
+.queue-details pre{margin:4px 0}
+.queue-details dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 8px;margin:4px 0;font-size:12px}
+.queue-details dd{margin:0;overflow-wrap:anywhere}
+.task-heading .badge{padding:8px 16px;font-size:13px;font-weight:700}
 .codex-source{display:block;color:#9bc8f1;font-size:12px;font-weight:normal;overflow-wrap:anywhere}.codex-source:hover{text-decoration:underline}
-.queue-name{min-width:0;overflow-wrap:anywhere;flex:1}.queue-order-controls{display:flex;gap:4px;flex:0 0 auto;flex-wrap:nowrap;margin-left:auto}.queue-order-controls button{display:grid;place-items:center;min-width:0;width:30px;height:30px;margin:0;padding:5px}.queue-order-controls svg{display:block;width:17px;height:17px;pointer-events:none}.queue-sort-note{margin:8px 0;color:#a6b9ca;font-size:12px}.download-order{margin-top:8px}.queued-item{flex-wrap:wrap}
+.queue-actions{grid-column:3;display:flex;align-items:center;justify-self:end;gap:6px;max-width:100%;min-width:0;cursor:default}
+.queue-action-group{display:flex;flex:none;align-items:center;gap:3px}
+.queue-action-group+.queue-action-group{border-left:1px solid #43546b;padding-left:6px}
+.queue-actions button{display:grid;place-items:center;min-width:0;width:28px;height:28px;margin:0;padding:4px;border-radius:6px}
+.queue-actions .queue-toggle{width:32px;height:32px;border-radius:50%;background:#182432;border-color:#506071}
+.queue-actions .queue-toggle.is-held{color:#8fd3bf}
+.queue-actions .queue-calendar[aria-expanded=true],.queue-actions .queue-calendar.has-plan{background:#304357;color:#edc58b}
+.queue-actions .queue-stop{width:auto;padding:4px 6px;font-size:12px;white-space:nowrap}
+.queue-actions svg{display:block;width:16px;height:16px;pointer-events:none}
+.queue-actions .queue-cancel:hover:not(:disabled){color:#ffc3ce;border-color:#a85e6c;background:#422830}
+@container (max-width:650px){.queue-actions{grid-column:2 / -1;flex-wrap:wrap;justify-content:flex-end}}
+@container (max-width:490px){.queue-actions,.queue-plan:not([hidden]){grid-column:1 / -1}}
+@container (max-width:315px){.queue-actions{grid-column:1 / -1;gap:4px}}
+.queue-sort-note{margin:8px 0;color:#a6b9ca;font-size:12px}.download-order{margin-top:8px}
 .badge.completed{background:#51432c;color:#f0d59b}
 .badge.failed{background:#512f3b;color:#f1b3be}
 .badge.saved{background:#384b64;color:#c0d2eb}
@@ -167,16 +221,16 @@ canvas{width:100%;height:230px}
       <div class="controls">
         <button id="pause-queue">暂停后续执行</button><button id="resume-queue">继续队列</button>
       </div>
-      <div class="download-slot">
+      <div id="download-slot" class="download-slot">
         <div class="download-slot-head">
           <span id="download-status">下载槽 · 空闲</span>
           <select id="download-queue" aria-label="查看待下载任务"><option>待下载 0 项</option></select>
         </div>
-        <div id="download"></div><details class="download-order"><summary>调整待下载顺序</summary><div id="download-order"></div></details>
+        <div id="download"></div><details class="download-order"><summary>调整待下载顺序</summary><div id="download-order" class="queue-list"></div></details>
       </div>
     </div>
-    <div id="current"></div><p id="queue-sort-note" class="queue-sort-note"></p><div id="queue"></div>
-    <section id="background-section" aria-label="空闲任务" hidden><h3>空闲任务</h3><p class="muted">仅主队列空闲时运行。普通任务到来后请求保存，待当前工作完成并释放资源再让出；自动让出后会续跑，手动保存后保持停止。</p><div id="background"></div></section>
+    <div id="current"></div><p id="queue-sort-note" class="queue-sort-note"></p><div id="queue" class="queue-list"></div>
+    <section id="background-section" aria-label="空闲任务" hidden><h3>空闲任务</h3><p class="muted">仅主队列空闲时运行。普通任务到来后请求保存，待当前工作完成并释放资源再让出；自动让出后会续跑，手动保存后保持停止。</p><div id="background" class="queue-list"></div></section>
   </section>
 </main>
 <footer>
@@ -192,12 +246,26 @@ canvas{width:100%;height:230px}
       <textarea aria-label="实验命令" name="command" required placeholder="bash scripts/run_experiment.sh"></textarea>
       <button class="primary" type="submit">加入队列 ↵</button>
     </div>
-    <div class="controls command-controls">
-      <small>Ctrl+Enter 提交 · Enter 换行 · 剪贴板仅填表</small>
-      <div class="command-options">
-      <label><input type="checkbox" name="pause_on_failure"> 失败时暂停后续任务执行</label>
-      <label title="任务必须实现保存及续跑协议；不支持下载交接"><input type="checkbox" name="background"> 空闲时运行（可保存让出）</label>
-      <label title="成功后清理控制台历史、日志与运行记录；异常或保存待续跑时保留"><input type="checkbox" name="maintenance"> 维护任务（成功后清理）</label>
+    <div class="enqueue-footer">
+      <div id="submit-hold-options" class="enqueue-mode" hidden>
+        <span id="enqueue-mode-label" class="muted">入队方式</span>
+        <fieldset aria-labelledby="enqueue-mode-label">
+          <label><input type="radio" name="enqueue_mode" value="normal" checked><span>正常</span></label>
+          <label><input type="radio" name="enqueue_mode" value="paused"><span>暂停</span></label>
+          <label><input type="radio" name="enqueue_mode" value="scheduled"><span>定时恢复</span></label>
+        </fieldset>
+        <div class="enqueue-mode-detail">
+          <small id="enqueue-mode-description">按队列顺序执行</small>
+          <label id="enqueue-resume-time" hidden><span>恢复时间（本机）</span><input type="datetime-local" name="queue_resume_at" step="any" disabled></label>
+        </div>
+      </div>
+      <div class="enqueue-footer-side">
+        <div class="command-options">
+          <label><input type="checkbox" name="pause_on_failure"> 失败时暂停后续任务执行</label>
+          <label title="任务必须实现保存及续跑协议；不支持下载交接"><input type="checkbox" name="background"> 空闲时运行（可保存让出）</label>
+          <label title="成功后清理控制台历史、日志与运行记录；异常或保存待续跑时保留"><input type="checkbox" name="maintenance"> 维护任务（成功后清理）</label>
+        </div>
+        <small>Ctrl+Enter 提交 · Enter 换行</small>
       </div>
     </div>
     <div id="message" role="status"></div>
@@ -680,14 +748,22 @@ function queueMoveIcon(direction) {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   for (const [key, value] of Object.entries({viewBox:'0 0 16 16',fill:'none',stroke:'currentColor','stroke-width':'1.6','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',focusable:'false'})) svg.setAttribute(key,value);
-  const paths = {cancel:'M4 4l8 8 M12 4l-8 8',first:'M4 2h8 M8 14V5 M4.5 8.5 8 5l3.5 3.5',up:'m4 10 4-4 4 4',down:'m4 6 4 4 4-4',last:'M4 14h8 M8 2v9 M4.5 7.5 8 11l3.5-3.5'};
+  const paths = {pause:'M14 8a6 6 0 1 0-12 0 6 6 0 1 0 12 0M6.5 5.8v4.4m3-4.4v4.4',play:'M14 8a6 6 0 1 0-12 0 6 6 0 1 0 12 0M7 5.8l3 2.2-3 2.2z',calendar:'M6 13H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v2M5 2v2m5-2v2M2 6h11m2 5a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm-4-2v2l1.5 1',cancel:'M4 4l8 8 M12 4l-8 8',first:'M4 2h8 M8 14V5 M4.5 8.5 8 5l3.5 3.5',up:'m4 10 4-4 4 4',down:'m4 6 4 4 4-4',last:'M4 14h8 M8 2v9 M4.5 7.5 8 11l3.5-3.5'};
   const path=document.createElementNS(ns,'path');path.setAttribute('d',paths[direction]);svg.append(path);return svg;
 }
+function queueIconButton(icon, label, callback) {
+  const item = button('', callback);
+  item.append(queueMoveIcon(icon));
+  item.dataset.queueAction = icon;
+  item.setAttribute('aria-label', label);
+  item.title = label;
+  return item;
+}
 function orderControls(task, index, length) {
-  const group = node('span', null, 'queue-order-controls');
+  const group = node('span', null, 'queue-action-group');
   group.setAttribute('role', 'group'); group.setAttribute('aria-label', task.name + '的队列顺序');
   for (const [direction, label, edge] of [['first','置顶',index===0],['up','上移',index===0],['down','下移',index===length-1],['last','置底',index===length-1]]) {
-    const item = button('', async () => {
+    const item = queueIconButton(direction, label, async () => {
       const enabled = [...group.querySelectorAll('button:not(:disabled)')];
       enabled.forEach(button => { button.disabled = true; });
       try {
@@ -696,22 +772,21 @@ function orderControls(task, index, length) {
         enabled.forEach(button => { button.disabled = false; });
       }
     });
-    item.append(queueMoveIcon(direction));item.setAttribute('aria-label',label);
     item.disabled = edge || state.queue_reorder_supported !== true;
     item.title = label + '：' + (state.queue_reorder_supported === true ? '仅在本组等待任务中移动，不打断当前任务' : '当前后端未加载排序接口，重启控制台后可用');
     group.append(item);
   }
-  const cancel = button('', () => {
+  return group;
+}
+function queueCancelControl(task) {
+  const cancel = queueIconButton('cancel', '取消排队任务', () => {
     if (confirm('取消排队任务「' + task.name + '」并移入历史？')) {
       return action({action:'queue_cancel', id:task.id});
     }
   });
-  cancel.append(queueMoveIcon('cancel'));
-  cancel.setAttribute('aria-label','取消排队任务');
-  cancel.title='取消排队任务';
+  cancel.classList.add('queue-cancel');
   cancel.disabled=state.queue_cancel_supported!==true;
-  group.append(cancel);
-  return group;
+  return cancel;
 }
 function taskTitle(task, className) {
   const title = node('span', null, className);
@@ -733,35 +808,264 @@ function updateCodexSessionNames() {
     if (link.textContent !== label) link.textContent = label;
   }
 }
-function queueItems(tasks) {
+const suspendedQueuePlans = new Map();
+const queuePlanRetentionSeconds = 60;
+function queueResumeDate(task) {
+  if (!task.queue_held || !Number.isFinite(task.queue_resume_at)) return null;
+  const date = new Date(task.queue_resume_at * 1000);
+  return Number.isFinite(date.getTime()) ? date : null;
+}
+function resumeTimestamp(input) {
+  if (!input.value) return null;
+  const timestamp = new Date(input.value).getTime() / 1000;
+  if (!Number.isFinite(timestamp)) throw new Error('请选择有效的恢复时间');
+  return timestamp;
+}
+function showQueuePlanNotice(taskId, message) {
+  const card = [...document.querySelectorAll('.queued-item')].find(item => item.dataset.taskId === taskId);
+  const group = card?.querySelector('.queue-scheduling');
+  if (!group) return;
+  group.querySelector('.queue-plan-notice')?.remove();
+  const notice = node('small', message, 'queue-plan-notice');
+  notice.setAttribute('role', 'status');
+  group.append(notice);
+  setTimeout(() => notice.remove(), 6500);
+}
+async function toggleQueueHold(task, control) {
+  control.disabled = true;
+  const held = !task.queue_held;
+  const cached = suspendedQueuePlans.get(task.id);
+  const remaining = cached - Date.now() / 1000;
+  const resumeAt = held && remaining >= queuePlanRetentionSeconds ? cached : null;
+  if (!held && queueResumeDate(task)) suspendedQueuePlans.set(task.id, task.queue_resume_at);
+  try {
+    await action({action:'set_queue_hold', id:task.id, queue_held:held, queue_resume_at:resumeAt});
+    if (held && cached !== undefined) {
+      suspendedQueuePlans.delete(task.id);
+      if (resumeAt === null) {
+        showQueuePlanNotice(task.id, remaining <= 0 ? '已清除恢复计划：原时间已到期'
+          : '已清除恢复计划：距离原时间不足 1 分钟');
+      }
+    }
+  } catch (error) {
+    if (!held) suspendedQueuePlans.delete(task.id);
+    throw error;
+  } finally {
+    control.disabled = false;
+  }
+}
+function setQueuePlanOpen(plan, calendar, open) {
+  plan.hidden = !open;
+  calendar.setAttribute('aria-expanded', String(open));
+}
+function queueHoldControls(task, date) {
+  const group = node('span', null, 'queue-action-group queue-scheduling');
+  const displayDate = date && new Intl.DateTimeFormat('en-US', {
+    month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'
+  }).format(date).replace(', ', ' ');
+  group.append(node('small', date ? displayDate + ' 恢复' : task.queue_held ? '已暂停' : '等待执行',
+    task.queue_held ? 'queue-hold-status' : 'muted'));
+  let plan;
+  if (task.queue_held && state.queue_hold_supported) {
+    plan = node('form', null, 'queue-plan');
+    plan.id = 'queue-plan-' + task.id;
+    const input = node('input');
+    input.type = 'datetime-local';
+    input.step = 'any';
+    input.setAttribute('aria-label', '恢复时间（本机，可留空）');
+    input.title = '恢复时间（本机，可留空）';
+    input.dataset.queueAction = 'plan';
+    input.value = date ? new Date(date.getTime() - date.getTimezoneOffset() * 60000)
+      .toISOString().slice(0, -1) : '';
+    input.defaultValue = input.value;
+    const save = node('button', '保存');
+    save.type = 'submit';
+    save.dataset.queueAction = 'save-plan';
+    const calendar = queueIconButton('calendar', date ? '修改恢复计划' : '设置恢复时间', () => {
+      setQueuePlanOpen(plan, calendar, plan.hidden);
+      if (!plan.hidden) input.focus({preventScroll:true});
+    });
+    calendar.classList.add('queue-calendar');
+    calendar.classList.toggle('has-plan', !!date);
+    calendar.setAttribute('aria-controls', plan.id);
+    setQueuePlanOpen(plan, calendar, false);
+    group.append(calendar);
+    plan.append(input, save);
+    plan.onsubmit = async event => {
+      event.preventDefault();
+      save.disabled = true;
+      try {
+        const queueResumeAt = resumeTimestamp(input);
+        setQueuePlanOpen(plan, calendar, false);
+        await action({action:'set_queue_hold', id:task.id, queue_held:true, queue_resume_at:queueResumeAt});
+      } catch (error) {
+        setQueuePlanOpen(plan, calendar, true);
+        report(error);
+      } finally {
+        save.disabled = false;
+      }
+    };
+  }
+  const control = queueIconButton(task.queue_held ? 'play' : 'pause', task.queue_held ? '恢复排队' : '暂停任务',
+    () => toggleQueueHold(task, control));
+  control.classList.add('queue-toggle');
+  control.classList.toggle('is-held', Boolean(task.queue_held));
+  control.dataset.queueAction = 'schedule';
+  control.disabled = state.queue_hold_supported !== true;
+  group.append(control);
+  return {group, plan};
+}
+function updateEnqueueMode() {
+  const mode = form.elements.enqueue_mode.value;
+  const scheduled = state?.queue_hold_supported === true && mode === 'scheduled';
+  $('enqueue-resume-time').hidden = !scheduled;
+  const input = form.elements.queue_resume_at;
+  input.disabled = !scheduled;
+  input.required = scheduled;
+  const description = $('enqueue-mode-description');
+  description.hidden = scheduled;
+  description.textContent = mode === 'paused' ? '等待手动恢复' : '按队列顺序执行';
+}
+form.addEventListener('change', event => {
+  if (event.target.name === 'enqueue_mode') updateEnqueueMode();
+});
+function queueItems(tasks, {background = false, paused = false} = {}) {
   return tasks.map((task, index) => {
     const card = node('article', null, 'queued-item');
-    card.append(node('span', String(index + 1), 'badge queue-number'),
-      taskTitle(task, 'queue-name'));
-    if (task.maintenance) card.append(node('small','维护','badge'));
-    if (task.status === 'waiting') card.append(node('small', labels.waiting, 'muted'));
-    card.append(orderControls(task,index,tasks.length));
+    card.dataset.taskId = task.id;
+    if (!background) card.append(node('span', String(index + 1), 'queue-number'));
+
+    const date = queueResumeDate(task);
+    const info = node('div', null, 'queue-info');
+    const titleLine = node('div', null, 'queue-title-line');
+    const title = taskTitle(task);
+    const source = title.querySelector('.codex-source');
+    const toggle = node('button', task.name, 'queue-details-toggle');
+    toggle.type = 'button';
+    toggle.dataset.queueAction = 'details';
+    toggle.setAttribute('aria-expanded', 'false');
+    titleLine.append(toggle);
+    if (!task.queue_held && (task.status === 'waiting' || (background && paused))) {
+      titleLine.append(node('small', task.status === 'waiting' ? labels.waiting : '队列已暂停', 'muted'));
+    }
+    info.append(titleLine);
+
+    const command = task.command || '';
+    if (command.trim() && command.trim() !== task.name.trim()) {
+      info.append(node('code', command.trim().replace(/\r?\n/g, ' '), 'queue-preview'));
+    }
+    const attributes = [
+      task.maintenance && '维护任务',
+      task.pause_on_failure && '失败时暂停后续执行',
+      background && '空闲时运行',
+      task.download_first && '下载交接'
+    ].filter(Boolean);
+    const meta = node('small', null, 'queue-meta');
+    const visibleAttributes = attributes.filter(value => value !== '空闲时运行' &&
+      (value !== '下载交接' || task.status === 'waiting'));
+    for (const value of visibleAttributes) meta.append(node('span', value));
+    if (meta.childElementCount) info.append(meta);
+    if (source) {
+      source.dataset.queueAction = 'source';
+      info.append(source);
+    }
+
+    const details = node('div', null, 'queue-details');
+    details.hidden = true;
+    details.id = 'queue-details-' + task.id;
+    toggle.setAttribute('aria-controls', details.id);
+    function toggleDetails() {
+      details.hidden = !details.hidden;
+      toggle.setAttribute('aria-expanded', String(!details.hidden));
+    }
+    toggle.onclick = toggleDetails;
+    card.onclick = event => {
+      if (!event.target.closest('a, button, input, select, textarea, label, form') &&
+          !window.getSelection()?.toString()) toggleDetails();
+    };
+    if (command) details.append(node('pre', command));
+    const fields = node('dl');
+    const queuedAt = task.phase?.name === 'queued' ? task.phase.since : null;
+    for (const [label, value] of [
+      ['工作目录', task.cwd], ['stderr 文件', task.stderr],
+      ['下载命令', task.download],
+      ['入队时间', Number.isFinite(queuedAt) ? new Date(queuedAt * 1000).toLocaleString() : null],
+      ['任务属性', attributes.join(' · ')], ['恢复排队时间', date?.toLocaleString()]
+    ]) {
+      if (value) fields.append(node('dt', label), node('dd', value));
+    }
+    if (fields.childElementCount) details.append(fields);
+
+    const actions = node('div', null, 'queue-actions');
+    const {group: scheduling, plan} = queueHoldControls(task, date);
+    if (background) {
+      const stop = button('保持停止', () => action({action:'stop_background', id:task.id}), 'queue-stop');
+      stop.dataset.queueAction = 'stop';
+      scheduling.append(stop);
+    }
+    const ordering = orderControls(task,index,tasks.length);
+    ordering.append(queueCancelControl(task));
+    actions.append(scheduling, ordering);
+    card.append(info, actions);
+    if (plan) card.append(plan);
+    card.append(details);
     return card;
   });
 }
-function renderQueue(container, tasks, makeItems, empty, context = null) {
-  // Elapsed time and resource samples do not affect queue cards.
+function renderQueue(container, tasks, empty, options = {}) {
   const signature = JSON.stringify([
-    tasks.map(task => [task.id, task.name, task.status, !!task.maintenance, task.codex_thread_id]),
-    state.queue_reorder_supported, state.queue_cancel_supported, context
+    tasks.map(task => [task.id, task.name, task.status, task.maintenance, task.codex_thread_id,
+      task.queue_held, task.queue_resume_at, task.command, task.cwd, task.stderr, task.download,
+      task.pause_on_failure, task.download_first, task.phase]),
+    state.queue_reorder_supported, state.queue_cancel_supported, state.queue_hold_supported, options
   ]);
   if (container.dataset.signature === signature) return;
-  container.replaceChildren(...(tasks.length ? makeItems(tasks) : [empty()]));
+  const openIds = new Set(Array.from(container.querySelectorAll('.queue-details:not([hidden])'),
+    details => details.closest('[data-task-id]').dataset.taskId));
+  const focused = container.contains(document.activeElement) ? document.activeElement : null;
+  const focusId = focused?.closest('[data-task-id]')?.dataset.taskId;
+  const openPlans = new Set(Array.from(container.querySelectorAll('.queue-plan:not([hidden])'),
+    plan => plan.closest('[data-task-id]').dataset.taskId));
+  const drafts = new Map(Array.from(container.querySelectorAll('.queue-plan input'))
+    .filter(input => input.value !== input.defaultValue)
+    .map(input => [input.closest('[data-task-id]').dataset.taskId, input]));
+  const notices = new Map(Array.from(container.querySelectorAll('.queue-plan-notice'),
+    notice => [notice.closest('[data-task-id]').dataset.taskId, notice]));
+  const cards = queueItems(tasks, options);
+  container.style.setProperty('--queue-number-width', String(tasks.length).length + 'ch');
+  let nextFocus;
+  for (const card of cards) {
+    const notice = notices.get(card.dataset.taskId);
+    if (notice) card.querySelector('.queue-scheduling').append(notice);
+    const draft = drafts.get(card.dataset.taskId);
+    const plan = card.querySelector('.queue-plan');
+    const input = plan?.querySelector('input');
+    if (plan && openPlans.has(card.dataset.taskId)) setQueuePlanOpen(plan, card.querySelector('.queue-calendar'), true);
+    if (draft && input?.defaultValue === draft.defaultValue) input.value = draft.value;
+    if (openIds.has(card.dataset.taskId)) card.querySelector('.queue-details-toggle').click();
+    if (card.dataset.taskId === focusId && focused.dataset.queueAction) {
+      const control = card.querySelector('[data-queue-action="' + focused.dataset.queueAction + '"]');
+      nextFocus = control?.disabled ? card.querySelector('.queue-details-toggle') : control;
+    }
+  }
+  container.replaceChildren(...(cards.length ? cards : [empty()]));
+  nextFocus?.focus({preventScroll:true});
   container.dataset.signature = signature;
 }
 
 function render() {
   const {history, downloads, active: running, queue, paused} = state;
+  if (suspendedQueuePlans.size) {
+    const waitingIds = new Set([...queue, ...downloads].map(task => task.id));
+    for (const id of suspendedQueuePlans.keys()) if (!waitingIds.has(id)) suspendedQueuePlans.delete(id);
+  }
   $('history-title').textContent = '已退出任务 ' + history.length + ' 项';
   const historyEdit = $('history-edit');
   historyEdit.disabled = state.history_delete_supported !== true;
   historyEdit.title = historyEdit.disabled ? '控制台后端尚未加载批量删除接口，请在任务结束后重启控制台' : '';
 
+  $('submit-hold-options').hidden = !state.queue_hold_supported;
+  updateEnqueueMode();
   const backgroundSupported = state.background_supported === true;
   $('background-section').hidden = !backgroundSupported;
   form.elements.background.disabled = !backgroundSupported;
@@ -769,7 +1073,9 @@ function render() {
   if (!state.maintenance_supported) {form.elements.maintenance.checked=false;form.elements.maintenance.parentElement.title="当前服务未加载维护任务支持，安全重启后可用";}
   const ordinary = queue.filter(task => !task.background);
   const background = queue.filter(task => task.background);
-  $('queue-title').textContent = '执行与队列 · ' + ordinary.length + ' 项待执行';
+  const heldCount = ordinary.filter(task => task.queue_held).length;
+  $('queue-title').textContent = '执行与队列 · ' + (ordinary.length - heldCount) + ' 项待执行' +
+    (heldCount ? ' · ' + heldCount + ' 项暂停' : '');
   // Preserve open historical cards and scroll position while polling.
   const list = $('history');
   const signature = JSON.stringify(history);
@@ -780,20 +1086,18 @@ function render() {
   const existingHistory = new Set(history.map(task => task.id));
   for (const id of selectedHistory) if (!existingHistory.has(id)) selectedHistory.delete(id);
   syncHistorySelection();
+  $('download-slot').classList.toggle('has-work', Boolean(running.download || downloads.length));
   $('download-status').textContent = '下载槽 · ' + (running.download ? '占用中' : '空闲');
   renderActive($('download'), running.download, 'download');
   renderDownloadQueue(downloads);
-  renderQueue($('download-order'), downloads, queueItems, () => node('p','暂无等待下载任务','muted'));
+  renderQueue($('download-order'), downloads, () => node('p','暂无等待下载任务','muted'));
   $('queue-sort-note').textContent = state.queue_reorder_supported === true ? '可调整各组等待顺序；普通任务优先于空闲任务，不影响当前运行。' : '当前后端尚未加载队列排序接口，更新代码后需重启控制台启用。';
   renderActive($('current'), running.main, 'main');
   updateElapsedDisplays();
-  renderQueue($('queue'), ordinary, queueItems, () => node('div','队列为空，可在下方输入命令','empty'));
-  renderQueue($('background'), background, tasks => tasks.map((task,index) => {
-    const card = node('article', null, 'queued-item');
-    card.append(taskTitle(task, 'queue-name'), node('small', paused ? '队列已暂停' : '等待空闲', 'muted'), button('保持停止', () => action({action:'stop_background', id:task.id})), orderControls(task,index,tasks.length));
-    return card;
-  }), () => node('p', running.main?.background ? '空闲任务正在上方运行' : '暂无等待中的空闲任务', 'muted'),
-    background.length ? paused : !!running.main?.background);
+  renderQueue($('queue'), ordinary, () => node('div','队列为空，可在下方输入命令','empty'));
+  renderQueue($('background'), background,
+    () => node('p', running.main?.background ? '空闲任务正在上方运行' : '暂无等待中的空闲任务', 'muted'),
+    {background:true, paused, runningBackground:!!running.main?.background});
   updateCodexSessionNames();
   $('pause-queue').disabled = paused; $('resume-queue').disabled = !paused;
   if (typeof state.title === 'string') {
@@ -922,9 +1226,22 @@ form.onsubmit = async event => {
   try {
     const fields = Object.fromEntries(new FormData(form));
     const payload = {...fields, ...parseBlock(fields.command), background:form.elements.background.checked, maintenance:form.elements.maintenance.checked, action:'submit'};
+    delete payload.enqueue_mode;
+    delete payload.queue_resume_at;
+    const mode = form.elements.enqueue_mode.value;
+    if (state.queue_hold_supported && mode !== 'normal') {
+      payload.queue_held = true;
+      if (mode === 'scheduled') {
+        payload.queue_resume_at = resumeTimestamp(form.elements.queue_resume_at);
+        if (payload.queue_resume_at === null) throw new Error('请选择恢复时间');
+      }
+    }
     await action(payload);
     for (const key of ['name','command','stderr']) form.elements[key].value = '';
     form.elements.maintenance.checked=false;
+    form.elements.enqueue_mode.value = 'normal';
+    form.elements.queue_resume_at.value = '';
+    updateEnqueueMode();
   } catch (error) { report(error); }
   finally { submit.disabled = false; }
 };

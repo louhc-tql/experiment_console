@@ -31,6 +31,46 @@ class QueueOrderTests(unittest.TestCase):
         self.console.action(dict(action='queue_move', id=id, direction=direction))
     def names(self, key='queue'):
         return [t['name'] for t in self.console.state[key]]
+    def test_held_tasks_are_skipped_in_both_slots(self):
+        with patch("task_console.threading.Thread"):
+            for download in (False, True):
+                held = self.submit("held", download=download)
+                self.console.action(dict(action="set_queue_hold", id=held, queue_held=True))
+                ready = self.submit("ready", download=download)
+                self.console.schedule_once()
+                slot = "download" if download else "main"
+                self.assertEqual(self.console.state["active"][slot]["id"], ready)
+                queue = "downloads" if download else "queue"
+                self.assertEqual(self.console.state[queue][0]["id"], held)
+
+    def test_scheduled_release_survives_restart_and_respects_global_pause(self):
+        self.console.action(dict(action="queue_pause", value=True))
+        resume_at = time.time() + 600
+        held = self.console.action(dict(
+            action="submit", command="true", queue_held=True, queue_resume_at=resume_at))
+        self.console.lease.close()
+        self.console = Console(self.root/'state', str(self.root), '')
+        self.console.schedule_once()
+        task = self.console.state["queue"][0]
+        self.assertTrue(task["queue_held"])
+        with patch("task_console.time.time", return_value=resume_at), patch("task_console.threading.Thread"):
+            self.console.schedule_once()
+            self.assertNotIn("queue_held", task)
+            self.assertFalse(self.console.state["active"])
+            self.console.action(dict(action="queue_pause", value=False))
+            self.console.schedule_once()
+            self.assertEqual(self.console.state["active"]["main"]["id"], held)
+
+    def test_manual_release_clears_timer_and_held_work_does_not_preempt_background(self):
+        from background_policy import should_yield
+        held = self.console.submit(dict(command="true", queue_held=True, queue_resume_at=time.time()+60))
+        queue = self.console.state["queue"]
+        background = dict(background=True, status="running", save_hint="checkpoint")
+        self.assertFalse(should_yield(background, queue))
+        self.console.action(dict(action="set_queue_hold", id=held, queue_held=False))
+        self.assertNotIn("queue_resume_at", queue[0])
+        self.assertTrue(should_yield(background, queue))
+
     def test_cancel_pending_moves_all_queue_classes_to_history(self):
         ids = [self.submit("main"), self.submit("idle", background=True),
                self.submit("download", download=True)]

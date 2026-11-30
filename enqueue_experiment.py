@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Submit one console launch block from stdin and print its receipt."""
 import argparse
+from datetime import datetime
 import json
 import os
 import re
@@ -45,7 +46,21 @@ def main():
                         help="隔离订阅游标，默认读取 CODEX_THREAD_ID")
     parser.add_argument("--codex-thread-id", help="Windows Codex Desktop 通知按钮的目标会话 ID")
     parser.add_argument("--reservation-token", help="控制台返回的实验编号领号凭证")
+    parser.add_argument("--paused", action="store_true", help="入队时暂停此任务")
+    parser.add_argument("--resume-at", metavar="ISO_TIME",
+                        help="按 ISO 8601 时间恢复排队，省略时区时使用本机时区，并隐含 --paused")
     args = parser.parse_args()
+    resume_at = None
+    if args.resume_at is not None:
+        try:
+            iso_time = args.resume_at
+            if len(iso_time) <= 10:
+                raise ValueError
+            if iso_time.endswith("Z"):
+                iso_time = iso_time[:-1] + "+00:00"
+            resume_at = datetime.fromisoformat(iso_time).timestamp()
+        except (ValueError, OverflowError, OSError):
+            parser.error("--resume-at 须使用包含日期和时间的 ISO 8601 格式")
     if not 1 <= args.port <= 65535:
         parser.error("端口必须在 1 到 65535 之间")
     try:
@@ -66,12 +81,17 @@ def main():
     payload["pause_on_failure"] = args.pause_on_failure
     payload["background"] = args.background
     payload["maintenance"] = args.maintenance
+    if args.paused or resume_at is not None:
+        payload.update(queue_held=True, queue_resume_at=resume_at)
     if args.reservation_token:
         payload["reservation_token"] = args.reservation_token
     try:
         with urlopen(base + "/api/state?view=client", timeout=5) as response:
             state = json.load(response)
             token = state["token"]
+            if payload.get("queue_held") and state.get("queue_hold_supported") is not True:
+                print("未提交任务：控制台尚不支持单任务暂停。", file=sys.stderr)
+                return 1
             if args.reservation_token and state.get("experiment_numbers_supported") is not True:
                 print("未提交任务：控制台尚未加载实验领号支持。", file=sys.stderr)
                 return 1

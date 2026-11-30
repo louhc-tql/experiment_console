@@ -15,14 +15,21 @@ def validate_background(value, download_first=False):
 
 def next_main_index(queue):
     """FIFO within each class; ordinary work always precedes idle-time work."""
-    return next((index for index, task in enumerate(queue)
-                 if not task.get('background', False)), 0)
+    first_background = None
+    for index, task in enumerate(queue):
+        if task.get('queue_held'):
+            continue
+        if not task.get('background'):
+            return index
+        if first_background is None:
+            first_background = index
+    return first_background
 
 
 def should_yield(task, queue, paused=False):
     return bool(task and task.get('background') and task.get('status') == 'running'
                 and task.get('save_hint') and not paused
-                and any(not other.get('background', False) for other in queue))
+                and any(not other.get('background') and not other.get('queue_held') for other in queue))
 
 
 def resume_task(task):
@@ -35,7 +42,7 @@ def resume_task(task):
                 background=task.get('background', False), maintenance=task.get('maintenance', False))
     if task.get('maintenance_run_ids'):
         copy['maintenance_run_ids'] = list(task['maintenance_run_ids'])
-    for key in ('yield_count', 'last_yield_run_id', 'codex_thread_id'):
+    for key in ('yield_count', 'last_yield_run_id', 'codex_thread_id', 'queue_held', 'queue_resume_at'):
         if key in task:
             copy[key] = task[key]
     return copy

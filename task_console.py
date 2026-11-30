@@ -343,6 +343,23 @@ class Console:
             raise ValueError("实验编号或领号凭证无效")
         return {"number": number, "task_id": reservation.get("task_id")}
 
+    @staticmethod
+    def set_pending_hold(task, paused, resume_at):
+        if type(paused) is not bool:
+            raise ValueError("任务暂停标志须为布尔值")
+        if resume_at is not None and (type(resume_at) not in (int, float)
+                                     or not 0 < resume_at <= 253402300799
+                                     or not paused):
+            raise ValueError("计划恢复须为暂停任务指定有效时间")
+        if paused:
+            task["queue_held"] = True
+            if resume_at is not None:
+                task["queue_resume_at"] = resume_at
+                return
+        else:
+            task.pop("queue_held", None)
+        task.pop("queue_resume_at", None)
+
     def submit(self, data):
         command = data.get("command", "").strip()
         if not command:
@@ -364,6 +381,7 @@ class Console:
             task["codex_thread_id"] = thread_id
         task["maintenance"] = validate_maintenance(data.get("maintenance", False))
         task["background"] = validate_background(data.get("background", False), task["download_first"])
+        self.set_pending_hold(task, data.get("queue_held", False), data.get("queue_resume_at"))
         number = self.experiment_number(task["name"])
         reservation = self.state.get("experiment_numbers", {}).get(number)
         if reservation or "reservation_token" in data:
@@ -406,6 +424,12 @@ class Console:
                 remember_run(task)
             elif action == "queue_cancel":
                 self.cancel_pending(data.get("id"))
+            elif action == "set_queue_hold":
+                task = next((item for key in ("queue", "downloads") for item in self.state[key]
+                             if item["id"] == data.get("id")), None)
+                if task is None:
+                    raise ValueError("只能暂停或恢复仍在排队的任务")
+                self.set_pending_hold(task, data.get("queue_held"), data.get("queue_resume_at"))
             elif action == "queue_move":
                 move_pending(self.state, data.get("id"), data.get("direction"))
             elif action == "queue_pause":
@@ -588,6 +612,16 @@ class Console:
     def schedule_once(self):
         with self.lock:
             if not self.shutdown_pending:
+                now = time.time()
+                released = False
+                for key in ("queue", "downloads"):
+                    for task in self.state[key]:
+                        deadline = task.get("queue_resume_at")
+                        if task.get("queue_held") and deadline is not None and deadline <= now:
+                            self.set_pending_hold(task, False, None)
+                            released = True
+                if released:
+                    self.save()
                 self.discover_script_state()
                 current = self.state["active"].get("main")
                 if should_yield(current, self.state["queue"], self.state["paused"]):
@@ -598,7 +632,13 @@ class Console:
                     continue
                 if slot == "main" and (self.state["paused"] or self.notifying):
                     continue
-                index = next_main_index(self.state[key]) if slot == "main" else 0
+                queue = self.state[key]
+                if slot == "main":
+                    index = next_main_index(queue)
+                else:
+                    index = next((i for i, task in enumerate(queue) if not task.get("queue_held")), None)
+                if index is None:
+                    continue
                 task = self.state[key].pop(index)
                 if task.get("status") == "waiting":
                     process = self.parked.pop(task["run_id"])
@@ -1057,7 +1097,7 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                 elif target.path in {"/api/state", "/api/client"}:
                     capabilities = {
                         "token": token, "cwd": console.cwd,
-                        "background_supported": True, "queue_reorder_supported": True,
+                        "background_supported": True, "queue_reorder_supported": True, "queue_hold_supported": True,
                         "queue_cancel_supported": True, "maintenance_supported": True,
                         "download_resume_supported": True, "history_delete_supported": True, "settings_supported": True, "experiment_numbers_supported": True, "title": console.title or title,
                     }
