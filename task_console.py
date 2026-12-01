@@ -535,7 +535,12 @@ class Console:
                 task = next((item for key in ("queue", "downloads") for item in self.state[key]
                              if item["id"] == data.get("id")), None)
                 if task is None:
-                    raise ValueError("只能暂停或恢复仍在排队的任务")
+                    download = self.state["active"].get("download")
+                    if (download and download["id"] == data.get("id")
+                            and download["status"] in {"starting", "running", "paused"}):
+                        task = download
+                if task is None:
+                    raise ValueError("只能修改排队任务或当前下载任务的第二阶段计划")
                 self.set_pending_hold(task, data.get("queue_held"), data.get("queue_resume_at"))
             elif action == "queue_move":
                 move_pending(self.state, data.get("id"), data.get("direction"))
@@ -609,6 +614,9 @@ class Console:
                         if field in task:
                             copy[field] = task[field]
                     if task["status"] == "saved":
+                        for field in ("queue_held", "queue_resume_at"):
+                            if field in task:
+                                copy[field] = task[field]
                         if task.get("maintenance_run_ids"):
                             copy["maintenance_run_ids"] = list(task["maintenance_run_ids"])
                         copy.update(command=task["resume_command"], download="", download_first=bool(task.get("download_restart_required") and task.get("download_first")))
@@ -746,12 +754,11 @@ class Console:
                 if pause and pause["condition"]["mode"] == "time" and pause["condition"]["at"] <= now:
                     self.automatic_queue_resume(pause, now)
                 released = False
-                for key in ("queue", "downloads"):
-                    for task in self.state[key]:
-                        deadline = task.get("queue_resume_at")
-                        if task.get("queue_held") and deadline is not None and deadline <= now:
-                            self.set_pending_hold(task, False, None)
-                            released = True
+                for task in self.state["queue"]:
+                    deadline = task.get("queue_resume_at")
+                    if task.get("queue_held") and deadline is not None and deadline <= now:
+                        self.set_pending_hold(task, False, None)
+                        released = True
                 if released:
                     self.save()
                 self.discover_script_state()
@@ -768,7 +775,7 @@ class Console:
                 if slot == "main":
                     index = next_main_index(queue)
                 else:
-                    index = next((i for i, task in enumerate(queue) if not task.get("queue_held")), None)
+                    index = 0  # A download task hold applies after handoff to the main queue.
                 if index is None:
                     continue
                 task = self.state[key].pop(index)
@@ -947,8 +954,9 @@ class Console:
                 remember_run(task)
                 retention = {"maintenance": task.get("maintenance", False),
                              "maintenance_run_ids": list(task.get("maintenance_run_ids", []))}
-                if task.get("codex_thread_id"):
-                    retention["codex_thread_id"] = task["codex_thread_id"]
+                for field in ("codex_thread_id", "queue_held", "queue_resume_at"):
+                    if field in task:
+                        retention[field] = task[field]
                 task = {**{key: task[key] for key in (
                     "id", "name", "command", "cwd", "stderr", "save_hint", "pause_on_failure",
                     "started", "phase_seconds"

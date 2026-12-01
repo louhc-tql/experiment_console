@@ -42,6 +42,10 @@ section{min-width:0}h2{font-size:21px;font-weight:750;letter-spacing:.01em;margi
 .download-task-line strong{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .download-task-line .badge{font-size:11px;padding:3px 6px;margin:0;flex:none}
 .download-task-actions{display:flex;align-items:center;gap:5px;margin-top:5px}
+.download-stage-plan:not([hidden]){display:grid;justify-items:end;gap:4px;margin-top:6px}
+.download-stage-plan .queue-plan:not([hidden]){grid-column:auto}
+.download-stage-plan .queue-scheduling{flex-wrap:wrap;justify-content:flex-end}
+.download-stage-plan .download-stage-label{color:#a6b9ca}
 .download-task-actions .download-runtime{font:11px/1.4 var(--mono);color:#b3becd;margin-right:auto;white-space:nowrap}
 .download-task-actions>button{font-size:12px;padding:3px 7px;border-radius:5px;margin:0}
 .download-output{position:relative;flex:none;font-size:12px;color:#b3becd}
@@ -171,12 +175,12 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b28;padding:12px 
 .queue-actions{grid-column:3;display:flex;align-items:center;justify-self:end;gap:6px;max-width:100%;min-width:0;cursor:default}
 .queue-action-group{display:flex;flex:none;align-items:center;gap:3px}
 .queue-action-group+.queue-action-group{border-left:1px solid #43546b;padding-left:6px}
-.queue-actions button{display:grid;place-items:center;min-width:0;width:28px;height:28px;margin:0;padding:4px;border-radius:6px}
-.queue-actions .queue-toggle{width:32px;height:32px;border-radius:50%;background:#182432;border-color:#506071}
-.queue-actions .queue-toggle.is-held{color:#8fd3bf}
+:is(.queue-actions,.download-stage-plan .queue-scheduling) button{display:grid;place-items:center;min-width:0;width:28px;height:28px;margin:0;padding:4px;border-radius:6px}
+:is(.queue-actions,.download-stage-plan .queue-scheduling) .queue-toggle{width:32px;height:32px;border-radius:50%;background:#182432;border-color:#506071}
+:is(.queue-actions,.download-stage-plan .queue-scheduling) .queue-toggle.is-held{color:#8fd3bf}
 .queue-actions .queue-calendar[aria-expanded=true],.queue-actions .queue-calendar.has-plan{background:#304357;color:#edc58b}
 .queue-actions .queue-stop{width:auto;padding:4px 6px;font-size:12px;white-space:nowrap}
-.queue-actions svg{display:block;width:16px;height:16px;pointer-events:none}
+:is(.queue-actions,.download-stage-plan .queue-scheduling) svg{display:block;width:16px;height:16px;pointer-events:none}
 .queue-actions .queue-cancel:hover:not(:disabled){color:#ffc3ce;border-color:#a85e6c;background:#422830}
 @container (max-width:650px){.queue-actions{grid-column:2 / -1;flex-wrap:wrap;justify-content:flex-end}}
 @container (max-width:490px){.queue-actions,.queue-plan:not([hidden]){grid-column:1 / -1}}
@@ -688,6 +692,7 @@ function active(task, slot) {
 function downloadCard(task) {
   const card = node('article');
   card.dataset.runId = task.run_id;
+  card.dataset.taskId = task.id;
   const heading = node('div', null, 'download-task-line');
   const badge = node('span');
   let name = taskTitle(task);
@@ -717,7 +722,8 @@ function downloadCard(task) {
   };
   const maintenance=maintenanceControl(task, '维护任务');
   controls.append(runtime, maintenance, pause, cancel, output);
-  card.append(heading, controls);
+  const stage = node('div', null, 'download-stage-plan');
+  card.append(heading, controls, stage);
   card.updateTask = next => {
     task = next;
     badge.textContent = task.status === 'running' ? '下载中' : labels[task.status];
@@ -732,6 +738,15 @@ function downloadCard(task) {
     pause.textContent = task.status === 'paused' ? '恢复' : '暂停';
     pause.disabled = !['running','paused'].includes(task.status);
     cancel.disabled = !['running','paused'].includes(task.status);
+    const visible = state.queue_hold_supported === true && ['starting','running','paused'].includes(task.status);
+    stage.hidden = !visible;
+    const signature = JSON.stringify([visible, task.queue_held, task.queue_resume_at]);
+    if (visible && stage.dataset.signature !== signature) {
+      const {group, plan} = queueHoldControls(task, queueResumeDate(task), true, false);
+      group.prepend(node('small', '第二阶段', 'download-stage-label'));
+      stage.replaceChildren(group, ...(plan ? [plan] : []));
+    }
+    stage.dataset.signature = signature;
 
   };
   card.updateElapsed = now => {
@@ -862,7 +877,7 @@ function resumeTimestamp(input) {
   return timestamp;
 }
 function showQueuePlanNotice(taskId, message) {
-  const card = [...document.querySelectorAll('.queued-item')].find(item => item.dataset.taskId === taskId);
+  const card = [...document.querySelectorAll('[data-task-id]')].find(item => item.dataset.taskId === taskId);
   const group = card?.querySelector('.queue-scheduling');
   if (!group) return;
   group.querySelector('.queue-plan-notice')?.remove();
@@ -898,12 +913,13 @@ function setQueuePlanOpen(plan, calendar, open) {
   plan.hidden = !open;
   calendar.setAttribute('aria-expanded', String(open));
 }
-function queueHoldControls(task, date) {
+function queueHoldControls(task, date, download, showStagePrefix = download) {
   const group = node('span', null, 'queue-action-group queue-scheduling');
   const displayDate = date && new Intl.DateTimeFormat('en-US', {
     month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'
   }).format(date).replace(', ', ' ');
-  group.append(node('small', date ? displayDate + ' 恢复' : task.queue_held ? '已暂停' : '等待执行',
+  const status = date ? displayDate + ' 恢复' : task.queue_held ? '已暂停' : '等待执行';
+  group.append(node('small', showStagePrefix && task.queue_held ? '第二阶段 · ' + status : status,
     task.queue_held ? 'queue-hold-status' : 'muted'));
   let plan;
   if (task.queue_held && state.queue_hold_supported) {
@@ -947,6 +963,11 @@ function queueHoldControls(task, date) {
   }
   const control = queueIconButton(task.queue_held ? 'play' : 'pause', task.queue_held ? '恢复排队' : '暂停任务',
     () => toggleQueueHold(task, control));
+  if (download) {
+    const label = task.queue_held ? '恢复第二阶段排队' : '暂停第二阶段';
+    control.title = label;
+    control.setAttribute('aria-label', label);
+  }
   control.classList.add('queue-toggle');
   control.classList.toggle('is-held', Boolean(task.queue_held));
   control.dataset.queueAction = 'schedule';
@@ -968,7 +989,7 @@ function updateEnqueueMode() {
 form.addEventListener('change', event => {
   if (event.target.name === 'enqueue_mode') updateEnqueueMode();
 });
-function queueItems(tasks, {background = false, paused = false} = {}) {
+function queueItems(tasks, {background = false, paused = false, download = false} = {}) {
   return tasks.map((task, index) => {
     const card = node('article', null, 'queued-item');
     card.dataset.taskId = task.id;
@@ -1036,7 +1057,7 @@ function queueItems(tasks, {background = false, paused = false} = {}) {
     if (fields.childElementCount) details.append(fields);
 
     const actions = node('div', null, 'queue-actions');
-    const {group: scheduling, plan} = queueHoldControls(task, date);
+    const {group: scheduling, plan} = queueHoldControls(task, date, download);
     if (background) {
       const stop = button('保持停止', () => action({action:'stop_background', id:task.id}), 'queue-stop');
       stop.dataset.queueAction = 'stop';
@@ -1289,6 +1310,7 @@ function render() {
   renderQueueResume();
   if (suspendedQueuePlans.size) {
     const waitingIds = new Set([...queue, ...downloads].map(task => task.id));
+    if (running.download) waitingIds.add(running.download.id);
     for (const id of suspendedQueuePlans.keys()) if (!waitingIds.has(id)) suspendedQueuePlans.delete(id);
   }
   $('history-title').textContent = '已退出任务 ' + history.length + ' 项';
@@ -1323,7 +1345,7 @@ function render() {
   renderActive($('download'), running.download, 'download');
   const downloadCount = '待下载 ' + downloads.length + ' 项';
   if (downloadQueueTrigger.textContent !== downloadCount) downloadQueueTrigger.textContent = downloadCount;
-  renderQueue($('download-order'), downloads, () => node('p','暂无等待下载任务','muted'));
+  renderQueue($('download-order'), downloads, () => node('p','暂无等待下载任务','muted'), {download:true});
   positionDownloadQueue();
   $('queue-sort-note').textContent = state.queue_reorder_supported === true ? '可调整各组等待顺序；普通任务优先于空闲任务，不影响当前运行。' : '当前后端尚未加载队列排序接口，更新代码后需重启控制台启用。';
   renderActive($('current'), running.main, 'main');

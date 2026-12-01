@@ -70,6 +70,15 @@ class DownloadRestartTests(unittest.TestCase):
         self.assertFalse(self.console.state['history'])
         self.assertTrue(self.console.state['paused'])
 
+    def test_recovered_second_stage_keeps_its_schedule(self):
+        task = self.checkpoint()
+        deadline = time.time() + 60
+        task.update(queue_held=True, queue_resume_at=deadline)
+        self.restart()
+        resumed = self.console.state["queue"][0]
+        self.assertTrue(resumed["queue_held"])
+        self.assertEqual(resumed["queue_resume_at"], deadline)
+
     def test_legacy_restart_saved_and_explicit_retry_uses_download_slot(self):
         task = self.checkpoint(None)
         self.restart()

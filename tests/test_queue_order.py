@@ -31,17 +31,32 @@ class QueueOrderTests(unittest.TestCase):
         self.console.action(dict(action='queue_move', id=id, direction=direction))
     def names(self, key='queue'):
         return [t['name'] for t in self.console.state[key]]
-    def test_held_tasks_are_skipped_in_both_slots(self):
+    def test_holds_skip_main_tasks_but_do_not_block_the_download_stage(self):
+        held = self.submit("held")
+        self.console.action(dict(action="set_queue_hold", id=held, queue_held=True))
+        ready = self.submit("ready")
+        download = self.submit("download", download=True)
+        self.console.action(dict(action="set_queue_hold", id=download, queue_held=True))
+        self.submit("later-download", download=True)
         with patch("task_console.threading.Thread"):
-            for download in (False, True):
-                held = self.submit("held", download=download)
-                self.console.action(dict(action="set_queue_hold", id=held, queue_held=True))
-                ready = self.submit("ready", download=download)
-                self.console.schedule_once()
-                slot = "download" if download else "main"
-                self.assertEqual(self.console.state["active"][slot]["id"], ready)
-                queue = "downloads" if download else "queue"
-                self.assertEqual(self.console.state[queue][0]["id"], held)
+            self.console.schedule_once()
+        self.assertEqual(self.console.state["active"]["main"]["id"], ready)
+        self.assertEqual(self.console.state["active"]["download"]["id"], download)
+        self.assertEqual(self.console.state["queue"][0]["id"], held)
+        self.assertTrue(self.console.state["active"]["download"]["queue_held"])
+
+    def test_active_download_can_update_second_stage_hold(self):
+        ident = self.submit("download", download=True)
+        with patch("task_console.threading.Thread"):
+            self.console.schedule_once()
+        live = self.console.state["active"]["download"]
+        deadline = time.time() + 300
+        self.console.action(dict(action="set_queue_hold", id=ident, queue_held=True, queue_resume_at=deadline))
+        self.assertEqual(live["status"], "starting")
+        self.assertTrue(live["queue_held"])
+        self.assertEqual(live["queue_resume_at"], deadline)
+        self.console.action(dict(action="set_queue_hold", id=ident, queue_held=False))
+        self.assertNotIn("queue_resume_at", live)
 
     def test_scheduled_release_survives_restart_and_respects_global_pause(self):
         self.console.action(dict(action="queue_pause", value=True))
