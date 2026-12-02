@@ -7,7 +7,7 @@
 CLI例子（端口以部署配置为准）：
 
 ```bash
-python3 enqueue_experiment.py --port 8862 --maintenance <<'TASK'
+python3 enqueue_experiment.py --port 7862 --maintenance <<'TASK'
 # task: 更新本地服务索引
 # cwd: /absolute/project
 python3 scripts/rebuild_index.py

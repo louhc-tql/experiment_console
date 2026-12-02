@@ -12,6 +12,7 @@
 
 ```bash
 # phase: download
+set -e
 python3 /absolute/project/download.py
 python3 /absolute/console/task_console_hook.py download-ready \
   --resume-command 'python3 /absolute/project/experiment.py --from-downloaded'
@@ -20,7 +21,7 @@ python3 /absolute/project/experiment.py --from-downloaded
 
 控制台正常运行时，hook 返回后执行最后一行；控制台在等待主队列时退出，则将恢复命令保存在任务记录中，下次启动时以原任务 ID 在主队列等待，不再进入下载槽。恢复命令使用原工作目录，须自行从文件加载所需状态，不能依赖原进程的变量或内存。推荐使用绝对路径，并校验下载成果。
 
-重启后保持原有队列暂停策略；发现未正常结束的进程时，队列自动暂停，用户确认后恢复。任务已经进入实验阶段后中断，仍按普通实验的保存/恢复协议处理，本功能不会自动重跑实验。
+重启发现未正常结束的进程时，若队列原先未暂停，则新建一次默认手动恢复的暂停。已暂停的队列保留生效的恢复条件。任务已经进入实验阶段后中断，仍按普通实验的[保存协议](background-tasks.md#保存协议)处理，本功能不会自动重跑实验。
 
 ## 兼容旧脚本
 

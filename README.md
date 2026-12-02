@@ -6,6 +6,8 @@
 控制台提供串行实验队列、并行下载槽、暂停与取消、保存延期、日志回查、人工审阅、
 5 秒资源曲线、阶段耗时与性能归档，以及 Windows 通知和夜间邮件兜底。
 
+日常 Agent 操作从 [Agent 操作指南](docs/agent-guide.md) 开始。
+
 ## 启动
 
 需要 Python 3.10 或更高版本。
@@ -109,9 +111,7 @@ bash scripts/run_experiment.sh
 普通 stderr 由控制台捕获。网页查看及复制最多读取末尾 4 KiB，过滤 tqdm 进度条，
 服务终端和原始日志保留完整输出。
 
-直接入队可将同样的启动块通过标准输入交给
-`python3 enqueue_experiment.py`，支持 --port 和 --pause-on-failure。
-工具返回成功回执与任务 ID 后退出。普通任务默认订阅成功时，回执附带可直接执行的 `wait_command`，首轮等待 30 秒，可修改 `--wait` 延长或缩短。维护任务成功后可能自动清理，因此其回执不提供等待命令。提交结果未知时先人工核对，避免重复入队。
+命令行入队及通知订阅见 [Agent 操作指南](docs/agent-guide.md#领号与入队)。
 
 主队列按顺序执行。暂停后续执行时当前任务继续，下载槽继续处理下载。
 运行中任务可暂停、恢复或终止。进程组终止宽限期为 5 秒。
@@ -121,43 +121,8 @@ bash scripts/run_experiment.sh
 
 ## 实验脚本接入
 
-脚本可以直接执行本仓库的 task_console_hook.py，或者使用其环境变量文件协议。
-保持脚本与控制台启动的原进程组一致，下载交接调用需同步执行。
-
-### 下载阶段
-
-启动块元数据之后加入独立注释行 `# phase: download`，原命令进入下载槽。
-下载完成后，脚本调用以下命令：
-
-```bash
-python3 /absolute/console/repository/task_console_hook.py download-ready
-```
-
-该调用通知控制台后暂停原进程组。控制台确认暂停，将原任务插到主队列首位。
-轮到该任务时恢复同一进程组，调用返回，脚本继续实验。下载失败以非零码退出。
-
-需要跨控制台重启续跑时，使用 `download-ready --resume-command '下载后入口命令'`。
-恢复入口必须独立加载磁盘状态；旧脚本在等待进程丢失后保留为“已保存·待恢复”，需显式重启原入口。
-详见[下载交接与重启](docs/download-handoff.md)。
-
-### 保存并延期
-
-实验脚本运行时注册保存能力，随后控制台显示「保存并延期」按钮：
-
-```bash
-python3 /absolute/console/repository/task_console_hook.py save-capability "优化器更新完成后保存"
-```
-
-脚本在安全点检查 TASK_CONSOLE_SAVE_REQUEST 指向的文件。请求出现后保存 checkpoint，
-回报续跑命令，并以 0 退出：
-
-```bash
-python3 /absolute/console/repository/task_console_hook.py saved 'bash train.sh --resume /path/checkpoint'
-exit 0
-```
-
-保存失败可调用 `save-failed "原因"` 并退出。成功后任务进入已保存·待恢复状态，
-等待人工恢复入队。TASK_CONSOLE_TASK_ID 在恢复后保持不变。
+- [下载阶段与主槽交接](docs/download-handoff.md)
+- [保存并延期和空闲任务让出](docs/background-tasks.md#保存协议)
 
 ## 通知与邮件
 
@@ -232,89 +197,13 @@ python windows_notification_listener.py --routes notification-routes.json
 
 ## Agent 集成
 
-| 功能 | 启用方式 |
-| --- | --- |
-| Codex 技能（可选） | 运行 `install_skills.py`，提供实验交接和入队流程 |
-| 任务通知订阅（可选） | 入队工具默认登记订阅，可用 `--no-subscribe` 关闭。配置 Codex 钩子后可自动补读，也可用客户端手动等待 |
+部署 Codex 技能和可选通知钩子、提交实验、等待结果及操作队列，请从 [Agent 操作指南](docs/agent-guide.md) 开始。
 
-### 实验编号预留 API
-
-多个会话可在准备目录之前向同一个控制台领号。接口使用与入队相同的 `X-Console-Token`。
-
-- `POST /api/experiment-numbers/reserve` 接收可选的整数 `minimum`，返回 `number` 和 `reservation_token`。首次使用时，调用方可以用 `minimum` 避开控制台之外已有的报告编号。也可传入 `number` 显式预留带小写字母后缀的变体，例如 `v365a`。变体与基础编号分别占用，自动领号会跳过变体的数字部分。
-- `POST /api/experiment-numbers/verify` 接收 `number` 和 `reservation_token`，返回对应的 `number` 和已绑定的 `task_id`。尚未提交时 `task_id` 为 `null`。
-- 通过 `/api/action` 提交预留编号时，任务名以该编号开头（例如 `v42 · 实验目的`），并在提交体中附上 `reservation_token`。每项预留只能绑定一次。未经预留的旧提交方式仍可使用。
-
-控制台依据现有任务标题和已预留编号分配下一个编号。预留保存在控制台状态中，重启后有效，废弃编号不回收。编号服务与控制台共进程，需要重启以加载。随仓库安装的 Agent 技能提供领号流程。入队客户端通过 `--reservation-token` 传递领号凭证，并在旧版控制台上拒绝提交带凭证的任务。
-
-### Codex CLI 部署速查
-
-在实验主机上部署控制台。在已有安装上更新代码后，等活动任务结束，再使用原配置重启控制台以加载事件接口。保留原来的端口和状态目录。以下示例使用控制台默认端口 7862。使用自定义端口或 SSH 转发时，将客户端命令中的端口统一替换为客户端实际连接的端口。
-
-1. 按上面的启动步骤启动控制台，或确认已有控制台可访问。
-2. 在 Codex CLI 所在主机、以运行 Codex 的用户安装所需功能。若 Codex 与控制台不在同一台主机，先按启动章节配置端口转发，并在 Codex 主机保留工具检出。
-
-   ```bash
-   # 可选：启用 Codex 自动补读
-   python3 configure_codex_notifications.py --port 7862
-   ```
-
-   配置脚本在 Codex 的 `hooks.json` 中安装恢复和新消息钩子。重复执行会更新这两个条目，保留其他钩子。若 CLI 提示钩子尚未受信任，在 `/hooks` 中检查并信任这两个条目。重新启动 CLI 或恢复一个会话以加载配置。
-3. 如启用了通知订阅，从 Codex 会话提交一个验证任务。通常入队工具自动读取 `CODEX_THREAD_ID`。如果当前执行环境没有传递该变量，显式传入和恢复钩子 `session_id` 一致的 `--session-id`。未指定会话时使用共享的手动订阅。
-
-   ```bash
-   printf '# task: Agent 通知连通检查\nprintf "ready\\n"\n' |
-     python3 enqueue_experiment.py --port 7862
-   python3 task_events.py --port 7862 --wait 30 TASK_ID
-   ```
-
-   将 `TASK_ID` 替换为入队回执里的 ID。确认返回完成事件后，先保留未确认状态，运行 `codex resume` 恢复同一会话，检查事件是否进入上下文。也可以在同一会话发送一条新消息，验证 UserPromptSubmit 补读。处理后用 `task_events.py --port 7862 TASK_ID --ack EVENT_ID` 确认。如入队使用了显式会话 ID，读取和确认也传相同的 `--session-id`。重复恢复时已确认的事件不会再出现。
-
-遇到事件接口返回 404，检查对应端口的控制台是否已经加载新版。能读取事件但恢复时没有补读，检查端口、会话 ID 和钩子信任状态。钩子每次最多提供 20 条未确认事件，每条附有可直接执行的 `ack_command`。处理该事件后执行对应命令。剩余事件可以继续用客户端读取。
-
-### Codex 技能
-
-skills/ 中包含 experiment-console-handoff 和 queue-experiment。
-前者生成网页启动块，后者仅在显式调用时通过工具脚本入队。
-实验编号、history.md、评估和项目目录规则由项目自己的 AGENTS.md 指定。
-
-```bash
-python3 install_skills.py
-```
-
-默认在 ~/.agents/skills/ 创建指向本仓库完整技能目录的符号链接。
-支持 --target 指定安装目录。遇到不同来源的现有技能时会停止，需先迁移原文件。
-queue-experiment 的 agents/openai.yaml 保留仅手动触发策略。
-保持仓库检出目录可用。技能未出现时可重启 Codex。
-
-### 网页中的 Codex 来源会话
+## Codex 来源会话与桌面通知
 
 通过入队工具关联 Codex 会话 ID 后，任务标题下显示当前会话名称及桌面应用链接。队列、执行中和历史任务均支持，重试和续跑保留来源。控制台按任务携带的 ID 批量查询本机 Codex 状态数据库中的名称，只读访问，缓存 15 秒。数据库按 `CODEX_HOME` 定位，默认使用 `~/.codex`。当前实现依赖 Codex 本地数据库的会话名称字段。数据库不可用、会话不在本机或未命名时，页面仍提供「打开 Codex 会话」。浏览器需能调用本机 Codex Desktop 的 `codex://` 链接。
 
-### 任务通知订阅（可选）
-
-控制台把完成、失败和取消事件与任务历史一起持久化，之后仍按原流程发送 Windows 通知或兜底邮件。Agent 可以自行选择任务 ID、读取事件或等待，使用入队返回的 task_id：
-
-```bash
-python3 task_events.py --port 7862 --wait 30 TASK_ID
-python3 task_events.py --port 7862 --after 123 TASK_ID
-```
-
-首次读取使用游标 0，可以补读已完成任务。客户端在处理完事件后保存返回的 cursor，恢复会话时传回该值。多个 ID 可以一起读取，但应为同一组订阅保存独立游标。等待超时返回空事件列表，不影响实验。每次最多返回 100 条。已持久化的事件在控制台重启后仍可读取，与远端通知的投递结果无关。
-
-接口为 GET /api/task-events，接受重复的 task_id 参数、after 和 0–30 秒的 wait，要求 X-Console-Token。现有本地 CLI 可处理在线等待；Codex 恢复钩子可以调用同一客户端补读。
-
-入队工具默认在本地按控制台端口和任务 ID 登记订阅。使用 `--no-subscribe` 可跳过登记，例如 `python3 enqueue_experiment.py --port 7862 --no-subscribe < launch-block.txt`。单任务读取默认沿用该订阅游标。处理完事件后，运行 `python3 task_events.py --port 7862 TASK_ID --ack CURSOR` 确认进度。登记失败会提示，但任务仍已入队，提交回执照常返回。
-
-已有任务也可通过 `python3 task_events.py --port 7862 --subscribe TASK_ID` 登记到当前会话。重复登记保留已确认游标。若多个实验需要分别确认，按任务保存各自的事件 ID。
-
-Agent 默认前三次各等 30 秒，任务稳定后改为 300 秒，后续可延至 900 秒。有必要时可自行指定较短的等待。客户端在长等待期间续接最长 30 秒的 HTTP 请求，只在收到事件、总等待超时或请求出错时返回。每个端口的令牌保存在当前用户的 `~/.cache/experiment-console/token-端口`（权限 600），供不同 CLI 和钩子进程复用。缓存缺失或控制台拒绝令牌时，通过 `/api/client` 获取新令牌。会话恢复或收到用户消息时，钩子补读尚未确认的终态事件；已停止的 agent 需等到下次恢复才会处理。核验产物、记录结果或失败原因后再确认。
-
-入队客户端使用 `GET /api/state?view=client` 获取令牌及能力标记。新版控制台对此视图只返回固定大小的元数据。旧版控制台兼容该查询参数并返回完整状态，升级重启后即可减少传输。
-
-通知客户端直接调用 `/api/task-events`。入队时缓存端口对应的令牌。缓存缺失或令牌被拒绝时，通知客户端通过 `/api/client` 取得令牌，全程无需读取 `/api/state`。冷缓存和令牌更新需要控制台加载新版接口。
-
-#### Windows 通知操作
+### Windows 通知操作
 
 新版 Windows 接收端在通知中提供「切到 VS Code」。任务携带 Codex 会话 ID 时，还会显示「打开 Codex」。入队工具默认从 `CODEX_THREAD_ID` 获取目标，也可用 `--codex-thread-id THREAD_ID` 指定 Windows 桌面应用能打开的会话。此参数独立于 Agent 订阅使用的 `--session-id`。
 
