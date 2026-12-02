@@ -26,7 +26,7 @@ from send_notification import notification_request
 from notification_routing import codex_thread_uri
 from codex_session_names import CodexSessionNames
 from queue_resume import GPU_MODES, compute_counts, validate_condition
-from gpu_conditions import evaluate as evaluate_gpu_condition
+from gpu_conditions import evaluate as evaluate_gpu_condition, read_gpu_sample
 from background_policy import next_main_index, resume_task, should_yield, validate_background
 from queue_order import move_pending
 from maintenance_policy import validate_maintenance, remember_run, purge_runs
@@ -405,10 +405,18 @@ class Console:
 
     def queue_resume_view(self):
         pause = self.state.get("queue_pause")
-        valid = self.queue_resume_tick is not None and time.monotonic() - self.queue_resume_tick <= 2 * SAMPLE_SECONDS
-        progress = {key: self.queue_resume_progress[key] for key in
-                    ("last_sample_at", "satisfied", "elapsed", "free_mib", "compute_processes")
-                    if valid and key in self.queue_resume_progress}
+        progress = {}
+        if (pause and pause["condition"]["mode"] in GPU_MODES and self.samples
+                and self.queue_resume_tick is not None and self.queue_resume_tick == self.last_gpu_sample_tick
+                and 0 <= time.monotonic() - self.queue_resume_tick <= 2 * SAMPLE_SECONDS):
+            condition = pause["condition"]
+            sample = self.samples[-1]
+            gpu = next((gpu for gpu in sample["gpu"] if gpu["index"] == condition["gpu"]), None)
+            readings = read_gpu_sample(condition, gpu)
+            if readings is not None:
+                progress = dict(last_sample_at=sample["at"], **readings)
+                progress.update(satisfied=self.queue_resume_progress.get("satisfied", False),
+                                elapsed=self.queue_resume_progress.get("elapsed", 0))
         return dict(paused=self.state["paused"], pause=pause, progress=progress,
                     sample_available="last_sample_at" in progress)
 
@@ -441,7 +449,7 @@ class Console:
             return
         fresh = 0 <= time.monotonic() - tick <= SAMPLE_SECONDS
         gpu = next((gpu for gpu in sample["gpu"] if gpu["index"] == condition["gpu"]), None) if fresh else None
-        self.queue_resume_tick = tick
+        self.queue_resume_tick = tick if fresh else None
         self.queue_resume_progress, snapshot = evaluate_gpu_condition(
             condition, self.queue_resume_progress, gpu, sample["at"], tick, 2 * SAMPLE_SECONDS)
         if snapshot is not None:
@@ -449,6 +457,7 @@ class Console:
                 self.automatic_queue_resume(pause, sample["at"], snapshot)
             else:
                 self.queue_resume_progress = {}
+                self.queue_resume_tick = None
 
     @staticmethod
     def set_pending_hold(task, paused, resume_at):

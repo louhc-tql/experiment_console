@@ -205,7 +205,7 @@ python windows_notification_listener.py --routes notification-routes.json
 
 ### Windows 通知操作
 
-新版 Windows 接收端在通知中提供「切到 VS Code」。任务携带 Codex 会话 ID 时，还会显示「打开 Codex」。入队工具默认从 `CODEX_THREAD_ID` 获取目标，也可用 `--codex-thread-id THREAD_ID` 指定 Windows 桌面应用能打开的会话。此参数独立于 Agent 订阅使用的 `--session-id`。
+新版 Windows 接收端在通知中提供「切到 VS Code」。任务携带 Codex 会话 ID 时，还会显示「打开 Codex」。入队工具优先从 `CODEX_SESSION_ID` 获取外层会话作为网页和通知的跳转目标，缺失或无效时使用 `CODEX_THREAD_ID`。也可用 `--codex-thread-id THREAD_ID` 显式覆盖目标。此参数独立于 Agent 订阅使用的 `--session-id`。
 
 更新控制台及 Windows 接收端后，分别重启两者。可在 Windows 接收端所在网络环境用 `send_notification.py --codex-thread-id THREAD_ID "操作验证" "请分别检查通知按钮"` 发送测试通知。Codex 按钮调用固定的 `codex://threads/<thread-id>` 链接。通过 SSH 打开的远端会话应在目标 Windows 客户端验证匹配。
 

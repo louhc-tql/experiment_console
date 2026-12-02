@@ -21,29 +21,36 @@ def gpu_condition(data, gpus=None, *, idle=False):
     return result
 
 
-def evaluate(condition, previous, gpu, wall, tick, max_gap):
-    """Return transient progress and the triggering snapshot, if any."""
-    progress = dict(satisfied=False, elapsed=0)
+def read_gpu_sample(condition, gpu):
+    """Return normalized readings for a valid shared sample."""
     if not gpu:
-        return progress, None
+        return None
     used, total = gpu.get("used"), gpu.get("total")
     if (type(used) not in (int, float) or type(total) not in (int, float)
             or not math.isfinite(used) or not math.isfinite(total) or not 0 <= used <= total or total <= 0):
-        return progress, None
+        return None
     free = gpu.get("free")
     if free is None:
         free = total - used
     if type(free) not in (int, float) or not 0 <= free <= total:
-        return progress, None
-    if condition.get("mode") == "gpu_idle":
+        return None
+    readings = {"free_mib": free}
+    if condition["mode"] == "gpu_idle":
         count = gpu.get("compute_processes")
         if type(count) is not int or count < 0:
-            return progress, None
-        progress["compute_processes"] = count
-        satisfied = count == 0
-    else:
-        satisfied = free >= condition["minimum_mib"]
-    progress.update(last_sample_at=wall, free_mib=free)
+            return None
+        readings["compute_processes"] = count
+    return readings
+
+
+def evaluate(condition, previous, gpu, wall, tick, max_gap):
+    """Return condition timing and a snapshot only at the trigger point."""
+    progress = dict(satisfied=False, elapsed=0)
+    readings = read_gpu_sample(condition, gpu)
+    if readings is None:
+        return progress, None
+    satisfied = (readings["compute_processes"] == 0 if condition["mode"] == "gpu_idle"
+                 else readings["free_mib"] >= condition["minimum_mib"])
     if not satisfied:
         return progress, None
     prior = previous.get("last_tick")
@@ -52,5 +59,5 @@ def evaluate(condition, previous, gpu, wall, tick, max_gap):
     elapsed = tick - since
     progress.update(satisfied=True, elapsed=elapsed, since=since, last_tick=tick)
     if elapsed >= condition["duration"]:
-        return progress, {**gpu, "free": free, "at": wall}
+        return progress, {**gpu, "free": readings["free_mib"], "at": wall}
     return progress, None

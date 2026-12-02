@@ -52,7 +52,7 @@ def main():
     parser.add_argument("--no-subscribe", action="store_true", help="不登记本地任务通知订阅")
     parser.add_argument("--session-id", default=os.environ.get("CODEX_THREAD_ID"),
                         help="隔离订阅游标，默认读取 CODEX_THREAD_ID")
-    parser.add_argument("--codex-thread-id", help="Windows Codex Desktop 通知按钮的目标会话 ID")
+    parser.add_argument("--codex-thread-id", help="网页与 Windows Codex 跳转目标，默认使用外层会话")
     parser.add_argument("--reservation-token", help="控制台返回的实验编号领号凭证")
     parser.add_argument("--paused", action="store_true", help="入队时暂停此任务")
     parser.add_argument("--resume-at", metavar="ISO_TIME",
@@ -68,15 +68,18 @@ def main():
         parser.error("端口必须在 1 到 65535 之间")
     try:
         payload = parse_block(sys.stdin.read())
-        thread_id = args.codex_thread_id or os.environ.get("CODEX_THREAD_ID")
-        if thread_id:
-            try:
-                codex_thread_uri(thread_id)
-            except ValueError:
-                if args.codex_thread_id:
-                    raise
-            else:
+        if args.codex_thread_id is not None:
+            codex_thread_uri(args.codex_thread_id)
+            payload["codex_thread_id"] = args.codex_thread_id
+        else:
+            for variable in ("CODEX_SESSION_ID", "CODEX_THREAD_ID"):
+                thread_id = os.environ.get(variable)
+                try:
+                    codex_thread_uri(thread_id)
+                except ValueError:
+                    continue
                 payload["codex_thread_id"] = thread_id
+                break
     except ValueError as error:
         parser.error(str(error))
 

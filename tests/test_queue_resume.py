@@ -110,6 +110,23 @@ class QueueResumeTests(unittest.TestCase):
         self.assertFalse(self.console.state["paused"])
         self.assertEqual(len(self.console.state["queue_resume_notices"]), 1)
 
+    def test_resume_view_uses_current_performance_sample(self):
+        self.pause(IDLE)
+        identity = self.identity()
+        sample = dict(at=1000, gpu=[{**GPU, "compute_processes": 2}])
+        with self.console.lock, patch("task_console.time.monotonic", return_value=5):
+            self.console.samples.append(sample)
+            self.console.last_gpu_sample_tick = 5
+            self.console.evaluate_queue_resume(sample, 5, identity)
+            progress = self.console.queue_resume_view()["progress"]
+            self.assertEqual(progress["compute_processes"], 2)
+            self.assertEqual(progress["free_mib"], GPU["free"])
+            self.assertNotIn("free_mib", self.console.queue_resume_progress)
+            self.assertNotIn("compute_processes", self.console.queue_resume_progress)
+            self.console.samples.append(dict(at=1001, gpu=[]))
+            self.console.last_gpu_sample_tick = 6
+            self.assertFalse(self.console.queue_resume_view()["sample_available"])
+
     def test_zero_duration_uses_first_valid_sample(self):
         self.pause({**IDLE, "duration": 0})
         self.sample(0)
