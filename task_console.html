@@ -179,7 +179,6 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b28;padding:12px 
 :is(.queue-actions,.download-stage-plan .queue-scheduling) .queue-toggle{width:32px;height:32px;border-radius:50%;background:#182432;border-color:#506071}
 :is(.queue-actions,.download-stage-plan .queue-scheduling) .queue-toggle.is-held{color:#8fd3bf}
 .queue-actions .queue-calendar[aria-expanded=true],.queue-actions .queue-calendar.has-plan{background:#304357;color:#edc58b}
-.queue-actions .queue-stop{width:auto;padding:4px 6px;font-size:12px;white-space:nowrap}
 :is(.queue-actions,.download-stage-plan .queue-scheduling) svg{display:block;width:16px;height:16px;pointer-events:none}
 .queue-actions .queue-cancel:hover:not(:disabled){color:#ffc3ce;border-color:#a85e6c;background:#422830}
 @container (max-width:650px){.queue-actions{grid-column:2 / -1;flex-wrap:wrap;justify-content:flex-end}}
@@ -1058,11 +1057,6 @@ function queueItems(tasks, {background = false, paused = false, download = false
 
     const actions = node('div', null, 'queue-actions');
     const {group: scheduling, plan} = queueHoldControls(task, date, download);
-    if (background) {
-      const stop = button('保持停止', () => action({action:'stop_background', id:task.id}), 'queue-stop');
-      stop.dataset.queueAction = 'stop';
-      scheduling.append(stop);
-    }
     const ordering = orderControls(task,index,tasks.length);
     ordering.append(queueCancelControl(task));
     actions.append(scheduling, ordering);

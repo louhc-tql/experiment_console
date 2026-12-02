@@ -58,6 +58,20 @@ class QueueOrderTests(unittest.TestCase):
         self.console.action(dict(action="set_queue_hold", id=ident, queue_held=False))
         self.assertNotIn("queue_resume_at", live)
 
+    def test_performance_ranges_include_running_and_clip_by_retention(self):
+        from task_console import HISTORY_SECONDS
+
+        now = time.time()
+        active = dict(run_id="active", started=now-HISTORY_SECONDS-1, status="running")
+        completed = dict(id="done", run_id="finished", started=now-20, ended=now-10, status="completed")
+        self.console.state["active"]["main"] = active
+        self.console.state["history"].append(completed)
+        self.console.state["task_events"] = [dict(completed, task_id="done")]
+        self.assertEqual(self.console.performance_ranges(now), [
+            dict(start=active["started"], end=now, kind="running"),
+            dict(start=completed["started"], end=completed["ended"], kind="completed"),
+        ])
+
     def test_scheduled_release_survives_restart_and_respects_global_pause(self):
         self.console.action(dict(action="queue_pause", value=True))
         resume_at = time.time() + 600

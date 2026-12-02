@@ -5,7 +5,7 @@
 <title>{{PERFORMANCE_TITLE}}</title>
 <style>
 :root{color-scheme:dark;background:#0c121a;color:#e5edf8;font:15px system-ui}
-body{max-width:1120px;margin:32px auto;padding:0 24px}
+body{max-width:1500px;margin:32px auto;padding:0 24px}
 header, .toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
 a{color:#a5caed}
 section{border:1px solid #2b3a4d;border-radius:9px;background:#131d2a;padding:16px;margin:16px 0}
@@ -14,6 +14,19 @@ canvas{display:block;width:100%;height:240px;cursor:crosshair}
 .legend{display:flex;gap:15px;flex-wrap:wrap;color:#b2c6e0}
 #inspection{color:#b2c6e0;margin:12px 0 0}
 #status{color:#b2c6e0} select{font:inherit;padding:5px;background:#101925;color:inherit}
+.performance-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(245px,310px);align-items:start;gap:16px}
+#event-panel{min-width:0}
+#event-scroll{max-height:580px;overflow:auto}
+#event-timeline{position:relative}
+#event-paths{position:absolute;inset:0 auto auto 0;width:36px;height:100%;pointer-events:none;overflow:visible}
+#event-list{list-style:none;margin:0;padding:0 0 0 39px}
+.event-row{padding:6px 7px;margin:2px 0;border:1px solid transparent;border-radius:5px;overflow-wrap:anywhere}
+.event-row.is-highlighted{background:#263951;border-color:#7799bf}
+.event-row time{font-variant-numeric:tabular-nums;color:#a9bbd0}
+.event-row strong{margin-left:6px}
+.event-row span{display:block;font-size:13px}
+#event-empty{color:#a9bbd0;margin:8px 0}
+@media(max-width:800px){.performance-layout{grid-template-columns:minmax(0,1fr)}#event-scroll{max-height:360px}}
 </style>
 <header><h1>{{PERFORMANCE_TITLE}}</h1><a href="/">返回 {{CONSOLE_TITLE}}</a></header>
 <div class="toolbar">
@@ -26,12 +39,24 @@ canvas{display:block;width:100%;height:240px;cursor:crosshair}
 </div>
 <div id="event-legend" class="legend" aria-label="任务事件图例"></div>
 <p id="inspection">悬浮曲线可查看同一时刻的两图读数</p>
+<main class="performance-layout">
+  <div>
 <section><h2>CPU 与 I/O WAIT</h2><canvas id="host" aria-label="CPU 和 I/O WAIT 曲线"></canvas><div class="legend"></div></section>
 <section><h2>GPU 利用率与显存</h2><canvas id="gpu" aria-label="GPU 利用率和显存占用曲线"></canvas><div class="legend"></div></section>
+  </div>
+  <section id="event-panel" aria-labelledby="event-panel-title">
+    <h2 id="event-panel-title">最近 1 小时的任务事件</h2>
+    <p id="event-empty">暂无任务事件</p>
+    <div id="event-scroll"><div id="event-timeline">
+      <svg id="event-paths" aria-hidden="true"></svg>
+      <ol id="event-list"></ol>
+    </div></div>
+  </section>
+</main>
 <script>
 const $ = id => document.getElementById(id);
 const colors = ['#87e0ce','#f0ad79','#86b5ff','#d3a0fc','#e8d477','#ef8db4'];
-let samples = [], taskEvents = [], interval = 5, pending = false;
+let samples = [], taskEvents = [], taskRanges = [], interval = 5, pending = false;
 let hoverFraction = null, hoverFrame = null;
 const LEFT_MARGIN = 44, RIGHT_MARGIN = 14;
 const hhmm = new Intl.DateTimeFormat(undefined, {hour:'2-digit', minute:'2-digit', hour12:false});
@@ -49,7 +74,85 @@ for (const [label, color] of Object.values(eventTypes)) {
   $('event-legend').append(entry);
 }
 
-function plot(canvas, lines, start, end, data, selected, events) {
+const eventList = $('event-list');
+const eventPaths = $('event-paths');
+const svgNS = 'http://www.w3.org/2000/svg';
+const eventKey = event => JSON.stringify([event.run, event.kind, event.at, event.name]);
+let eventRows = new Map(), eventGroups = new Map(), eventListSignature, highlighted = [];
+function drawEventPaths() {
+  const top = $('event-timeline').getBoundingClientRect().top;
+  const elements = [];
+  const lanes = [];
+  for (const rows of eventGroups.values()) {
+    if (rows.length < 2) continue;
+    const ys = rows.map(row => {
+      const box = row.getBoundingClientRect();
+      return box.top + box.height / 2 - top;
+    });
+    const first = ys[0], last = ys.at(-1);
+    let lane = lanes.findIndex(end => end < first);
+    if (lane < 0) lane = lanes.length;
+    lanes[lane] = last;
+    const x = 6 + (lane % 7) * 4;
+    const path = document.createElementNS(svgNS, 'path');
+    const d = ['M34 ' + first, 'H' + x, 'V' + last, 'H34'];
+    for (const y of ys.slice(1,-1)) d.push('M' + x + ' ' + y, 'H34');
+    path.setAttribute('d', d.join(' '));
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', '#7799bf');
+    path.setAttribute('stroke-dasharray', '3 3');
+    elements.push(path);
+  }
+  eventPaths.replaceChildren(...elements);
+}
+function renderEventList(end, nearby) {
+  const recent = taskEvents.filter(event => eventTypes[event.kind] && event.at >= end-3600 && event.at <= end)
+    .slice().reverse();
+  const signature = JSON.stringify(recent.map(eventKey));
+  if (signature !== eventListSignature) {
+    eventListSignature = signature;
+    eventRows = new Map();
+    eventGroups = new Map();
+    const rows = recent.map(event => {
+      const row = document.createElement('li');
+      row.className = 'event-row';
+      const time = document.createElement('time');
+      const date = new Date(event.at * 1000);
+      time.dateTime = date.toISOString();
+      time.textContent = date.toLocaleTimeString();
+      const label = document.createElement('strong');
+      label.textContent = eventTypes[event.kind][0];
+      label.style.color = eventTypes[event.kind][1];
+      const name = document.createElement('span');
+      name.textContent = event.name;
+      row.append(name, time, label);
+      eventRows.set(eventKey(event), row);
+      if (event.run != null) {
+        if (!eventGroups.has(event.run)) eventGroups.set(event.run, []);
+        eventGroups.get(event.run).push(row);
+      }
+      return row;
+    });
+    eventList.replaceChildren(...rows);
+    $('event-empty').hidden = rows.length > 0;
+    drawEventPaths();
+    highlighted = [];
+  }
+  const next = nearby.map(event => eventRows.get(eventKey(event))).filter(Boolean);
+  if (next.length === highlighted.length && next.every((row,i) => row === highlighted[i])) return;
+  highlighted.forEach(row => row.classList.remove('is-highlighted'));
+  next.forEach(row => row.classList.add('is-highlighted'));
+  highlighted = next;
+  const first = next[0];
+  if (first) {
+    const scroll = $('event-scroll');
+    const bounds = scroll.getBoundingClientRect(), target = first.getBoundingClientRect();
+    if (target.top < bounds.top || target.bottom > bounds.bottom) scroll.scrollTop += target.top - bounds.top;
+  }
+}
+new ResizeObserver(drawEventPaths).observe(eventList);
+
+function plot(canvas, lines, start, end, data, selected, events, ranges) {
   const ratio = window.devicePixelRatio || 1;
   const width = canvas.clientWidth, height = canvas.clientHeight;
   if (!width) return;
@@ -60,6 +163,16 @@ function plot(canvas, lines, start, end, data, selected, events) {
   const left = LEFT_MARGIN, right = width - RIGHT_MARGIN, top = 12, bottom = height - 27;
   const x = stamp => left + (right-left)*(stamp-start)/(end-start);
   const y = percent => bottom - (bottom-top)*percent/100;
+  for (const range of ranges) {
+    const from = x(Math.max(start, range.start)), to = x(Math.min(end, range.end));
+    if (to <= from) continue;
+    const color = (eventTypes[range.kind] || eventTypes.started)[1];
+    const fill = ctx.createLinearGradient(0, top, 0, bottom);
+    fill.addColorStop(0, color + '36');
+    fill.addColorStop(1, color + '16');
+    ctx.fillStyle = fill;
+    ctx.fillRect(from, top, to - from, bottom - top);
+  }
   for (const tick of [0,25,50,75,100]) {
     ctx.fillStyle = '#a9bbd0';
     ctx.fillText(tick + '%', 2, y(tick)+4);
@@ -126,6 +239,7 @@ function render() {
   const start = end - Number($('range').value);
   const data = samples.filter(sample => sample.at >= start);
   const events = taskEvents.filter(event => eventTypes[event.kind] && event.at >= start && event.at <= end);
+  const ranges = taskRanges.filter(range => range.end > start && range.start < end);
   let selected = null;
   let nearby = [];
   if (hoverFraction !== null) {
@@ -136,6 +250,7 @@ function render() {
       if (!selected || Math.abs(sample.at - target) < Math.abs(selected.at - target)) selected = sample;
     }
   }
+  renderEventList(end, nearby);
   $('inspection').textContent = selected
     ? '采样时刻 ' + new Date(selected.at * 1000).toLocaleString()
     : '悬浮曲线可查看同一时刻的两图读数';
@@ -143,7 +258,7 @@ function render() {
     new Date(event.at * 1000).toLocaleTimeString() + ' ' + eventTypes[event.kind][0] + ' · ' + event.name
   ).join(' ｜ ');
   const percent = (_, value) => value.toFixed(1) + '%';
-  plot($('host'), [['CPU',s=>s.cpu,percent],['I/O WAIT',s=>s.wait,percent]],start,end,data,selected,events);
+  plot($('host'), [['CPU',s=>s.cpu,percent],['I/O WAIT',s=>s.wait,percent]],start,end,data,selected,events,ranges);
   const indexes = [...new Set(data.flatMap(s=>s.gpu.map(g=>g.index)))].sort((a,b)=>a-b);
   const lines = indexes.flatMap(index => {
     const gpu = sample => sample.gpu.find(g=>g.index===index);
@@ -155,7 +270,7 @@ function render() {
       }]
     ];
   });
-  plot($('gpu'),lines,start,end,data,selected,events);
+  plot($('gpu'),lines,start,end,data,selected,events,ranges);
 }
 async function loadPerformance(path) {
   const response = await fetch(path);
@@ -169,7 +284,7 @@ async function refresh() {
     const data = await loadPerformance('/api/performance?events=1')
       .catch(() => loadPerformance('/api/performance'));
     const eventStatus = Array.isArray(data.events) ? '' : ' · 暂时无法加载任务事件';
-    samples = data.samples; taskEvents = data.events || []; interval = data.interval;
+    samples = data.samples; taskEvents = data.events || []; taskRanges = data.ranges || []; interval = data.interval;
     const last = samples.at(-1);
     $('status').textContent = '每 '+interval+' 秒采样 · 内存保留约 '+data.retention/60+
       ' 分钟 · '+(last ? '最近采样 '+new Date(last.at*1000).toLocaleTimeString() : '等待首个样本')+eventStatus;

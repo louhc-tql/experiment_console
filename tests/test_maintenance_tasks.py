@@ -46,8 +46,8 @@ class MaintenanceTests(unittest.TestCase):
         task, _ = self.start()
         self.finish(task)
         self.assertEqual(self.console.performance_events(task['ended']), [
-            {'at': task['started'], 'kind': 'started', 'name': task['name']},
-            {'at': task['ended'], 'kind': 'completed', 'name': task['name']},
+            {'at': task['started'], 'kind': 'started', 'name': task['name'], 'run': task['run_id']},
+            {'at': task['ended'], 'kind': 'completed', 'name': task['name'], 'run': task['run_id']},
         ])
         self.assertEqual(self.console.performance_events(task['ended'] + HISTORY_SECONDS + 1), [])
         self.assertFalse(self.console.maintenance_transitions)

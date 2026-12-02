@@ -256,14 +256,33 @@ class Console:
         with self.event_changed:
             self.event_changed.notify_all()
 
-    def performance_events(self, now):
-        cutoff = now - HISTORY_SECONDS
+    def performance_task_rows(self, cutoff):
         while self.maintenance_transitions and self.maintenance_transitions[0]["ended"] < cutoff:
             self.maintenance_transitions.popleft()
-        events = {}
-        rows = [*self.state["history"], *self.state["active"].values(),
+        return [*self.state["history"], *self.state["active"].values(),
                 *self.state["queue"], *self.maintenance_transitions,
                 *(event for event in self.state.get("task_events", []) if event.get("kind") != "gpu_watch")]
+
+    def performance_ranges(self, now):
+        cutoff = now - HISTORY_SECONDS
+        active_ids = {task.get("run_id") for task in self.state["active"].values()}
+        ranges = {}
+        for task in self.performance_task_rows(cutoff):
+            start, end = task.get("started"), task.get("ended")
+            run_id = task.get("run_id")
+            if end is None and run_id in active_ids and run_id is not None:
+                end = now
+            if (isinstance(start, (int, float)) and isinstance(end, (int, float))
+                    and start < end and end >= cutoff and start <= now):
+                key = (run_id or task.get("task_id") or task.get("id"), start, end)
+                status = "completed" if task.get("status") == "reviewed" else task.get("status")
+                ranges[key] = {"start": start, "end": end, "kind": status}
+        return sorted(ranges.values(), key=lambda row: row["start"])
+
+    def performance_events(self, now):
+        cutoff = now - HISTORY_SECONDS
+        events = {}
+        rows = self.performance_task_rows(cutoff)
         for task in rows:
             name = task.get("name", "")
             identity = task.get("run_id") or task.get("task_id") or task.get("id")
@@ -275,7 +294,7 @@ class Console:
                         and isinstance(stamp, (int, float)) and cutoff <= stamp <= now):
                     if kind == "started" and stamp == task.get("ended") and status == "cancelled" and task.get("pid") is None:
                         continue
-                    events[identity, kind, stamp] = {"at": stamp, "kind": kind, "name": name}
+                    events[identity, kind, stamp] = {"at": stamp, "kind": kind, "name": name, "run": identity}
         return sorted(events.values(), key=lambda event: event["at"])
 
     def task_events(self, task_ids, after, wait):
@@ -1335,7 +1354,9 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                         if parse_qs(target.query).get("view") == ["latest"]:
                             payload["queue_resume"] = console.queue_resume_view()
                         if parse_qs(target.query).get("events") == ["1"]:
-                            payload["events"] = console.performance_events(time.time())
+                            now = time.time()
+                            payload["events"] = console.performance_events(now)
+                            payload["ranges"] = console.performance_ranges(now)
                     self.reply(200, payload)
                 elif target.path in {"/api/state", "/api/client"}:
                     capabilities = {
