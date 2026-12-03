@@ -13,17 +13,24 @@ def validate_background(value, download_first=False):
     return value
 
 
+def main_priority(task, index):
+    return (bool(task.get('background')), index)
+
+
+def eligible_main_tasks(queue):
+    return ((index, task) for index, task in enumerate(queue) if not task.get('queue_held'))
+
+
 def next_main_index(queue):
     """FIFO within each class; ordinary work always precedes idle-time work."""
-    first_background = None
-    for index, task in enumerate(queue):
-        if task.get('queue_held'):
-            continue
-        if not task.get('background'):
-            return index
-        if first_background is None:
-            first_background = index
-    return first_background
+    index, _ = min(eligible_main_tasks(queue),
+                   key=lambda item: main_priority(item[1], item[0]), default=(None, None))
+    return index
+
+
+def main_tasks_ahead(queue, index):
+    target = main_priority(queue[index], index)
+    return sum(main_priority(task, i) < target for i, task in eligible_main_tasks(queue))
 
 
 def should_yield(task, queue, paused=False):

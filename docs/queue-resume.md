@@ -19,7 +19,7 @@ python3 queue_control.py --port 7862 update --mode manual
 python3 queue_control.py --port 7862 resume
 ```
 
-端口以实际部署为准。定时时间支持 ISO 8601，将示例时间替换为实际的未来时间。省略时区时使用执行命令的机器的系统时区。Agent 可在一次请求中暂停并指定条件，之后由服务推进，无需提交探针任务。编辑现有暂停使用 `update`。
+端口以实际部署为准。定时时间支持 ISO 8601，将示例时间替换为实际的未来时间。省略时区时使用执行命令的机器的系统时区。Agent 可在一次请求中暂停并指定条件，编辑现有暂停使用 `update`。设置成功后的入队、事件等待和按需诊断见 [Agent 操作指南](agent-guide.md#设置后的工作流)。
 
 ## HTTP 接口与持久化
 

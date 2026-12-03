@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 from queue_order import move_pending
 from task_console import Console, handler_for
+from task_events import task_status
 
 
 class QueueOrderTests(unittest.TestCase):
@@ -71,6 +72,24 @@ class QueueOrderTests(unittest.TestCase):
             dict(start=active["started"], end=now, kind="running"),
             dict(start=completed["started"], end=completed["ended"], kind="completed"),
         ])
+
+    def test_performance_keeps_background_style_for_active_and_archived_runs(self):
+        now = time.time()
+        active = dict(id="idle", run_id="active", name="idle", started=now-30,
+                      status="running", background=True)
+        ended = dict(id="idle-ended", run_id="ended", name="idle-ended", started=now-20,
+                     ended=now-10, status="completed", background=True)
+        self.console.state["active"]["main"] = active
+        self.console.state["history"].append(ended)
+        self.console.save()
+        events = self.console.state["task_events"]
+        self.assertTrue(events[-1]["background"])
+        events[-1].pop("background")  # Older feed records lack the flag.
+        self.assertTrue(all(row["background"] for row in self.console.performance_ranges(now)))
+        self.assertTrue(all(row["background"] for row in self.console.performance_events(now)))
+        events[-1]["background"] = True
+        self.console.state["history"].clear()
+        self.assertTrue(all(row["background"] for row in self.console.performance_events(now)))
 
     def test_scheduled_release_survives_restart_and_respects_global_pause(self):
         self.console.action(dict(action="queue_pause", value=True))
@@ -145,6 +164,87 @@ class QueueOrderTests(unittest.TestCase):
     def test_download_move_does_not_touch_main(self):
         self.submit('main');a=self.submit('download1',download=True);b=self.submit('download2',download=True)
         self.move(b,'first');self.assertEqual(self.names('downloads'),['download2','download1']);self.assertEqual(self.names(),['main'])
+
+    def test_task_status_tracks_holds_priority_and_reorder(self):
+        idle_first = self.submit("idle-first", background=True)
+        held = self.submit("held")
+        target = self.submit("target")
+        idle_last = self.submit("idle-last", background=True)
+        self.submit("ordinary-last")
+        deadline = time.time() + 600
+        self.console.action(dict(action="set_queue_hold", id=held, queue_held=True, queue_resume_at=deadline))
+        context = lambda ident: self.console.task_status(ident)["scheduling"]
+        self.assertEqual(context(target), dict(queue="ordinary", position=2, tasks_ahead=0,
+            slot_occupied=False, queue_held=False, queue_resume_at=None,
+            hold_applies_to="current_stage", main_paused=False, main_resume_condition=None, blockers=[]))
+        self.assertEqual(context(idle_first)["tasks_ahead"], 2)
+        self.assertEqual(context(idle_last)["tasks_ahead"], 3)
+        self.assertEqual(context(held)["queue_resume_at"], deadline)
+        self.assertEqual(context(held)["blockers"], ["task_held"])
+        self.move(idle_last, "first")
+        self.assertEqual((context(idle_last)["position"], context(idle_last)["tasks_ahead"]), (1, 2))
+        self.assertEqual(context(idle_first)["tasks_ahead"], 3)
+        self.console.action(dict(action="set_queue_hold", id=idle_last, queue_held=True))
+        self.assertEqual((context(idle_first)["position"], context(idle_first)["tasks_ahead"]), (2, 2))
+        self.move(target, "last")
+        self.assertEqual((context(target)["position"], context(target)["tasks_ahead"]), (3, 1))
+        with patch("task_console.threading.Thread"):
+            self.console.schedule_once()
+        self.assertEqual(context(target)["tasks_ahead"], 0)
+        self.assertEqual(context(target)["blockers"], ["slot_occupied"])
+
+    def test_task_status_download_hold_only_blocks_after_handoff(self):
+        first = self.submit("first-download", download=True)
+        target = self.submit("held-download", download=True)
+        deadline = time.time() + 600
+        for ident in (first, target):
+            self.console.action(dict(action="set_queue_hold", id=ident, queue_held=True, queue_resume_at=deadline))
+        self.console.pause_queue("test", dict(mode="gpu_idle", gpu=0, duration=15))
+        status = self.console.task_status(target)
+        self.assertEqual(status["slot"], "download")
+        context = status["scheduling"]
+        self.assertEqual(context["queue"], "download")
+        self.assertEqual(context["position"], 2)
+        self.assertEqual(context["tasks_ahead"], 1)
+        self.assertEqual(context["hold_applies_to"], "after_handoff")
+        self.assertEqual(context["blockers"], ["tasks_ahead"])
+        self.assertEqual(context["main_resume_condition"]["mode"], "gpu_idle")
+        with patch("task_console.threading.Thread"):
+            self.console.schedule_once()
+        self.assertEqual(self.console.task_status(target)["scheduling"]["blockers"], ["slot_occupied"])
+        row = self.console.state["downloads"].pop()
+        row["status"] = "waiting"
+        self.console.state["queue"].append(row)
+        status = self.console.task_status(target)
+        self.assertEqual((status["status"], status["slot"]), ("waiting", "main"))
+        self.assertEqual(status["scheduling"]["blockers"], ["task_held", "main_paused"])
+        self.assertEqual(status["scheduling"]["queue_resume_at"], deadline)
+
+    def test_task_status_global_pause_keeps_counts_and_http_returns_one_record(self):
+        self.submit("other-task")
+        target = self.submit("target")
+        condition = dict(mode="gpu_memory", gpu=0, duration=15, minimum_mib=1024)
+        self.console.pause_queue("test", condition)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), lambda *args: None)
+        port = server.server_address[1]
+        server.RequestHandlerClass = handler_for(self.console, port)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch("task_console.subprocess.check_output", side_effect=AssertionError("unexpected GPU query")):
+                result = task_status(port, target)
+            self.assertEqual(result["task_id"], target)
+            self.assertEqual(set(result), {"task_id", "location", "slot", "name", "phase", "scheduling"})
+            self.assertEqual(result["scheduling"]["tasks_ahead"], 1)
+            self.assertEqual(result["scheduling"]["main_resume_condition"], condition)
+            self.assertEqual(result["scheduling"]["blockers"], ["main_paused", "tasks_ahead"])
+            self.assertEqual(task_status(port, "missing"), dict(task_id="missing", location="not_found"))
+            self.console.resume_queue()
+            self.assertEqual(task_status(port, target)["scheduling"]["tasks_ahead"], 1)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
     def test_parked_handoff_retains_task_and_process_identity(self):
         a=self.submit('handoff');self.submit('later');task=self.console.state['queue'][0]
         task.update(status='waiting',run_id='parked-run');process=object();self.console.parked['parked-run']=process

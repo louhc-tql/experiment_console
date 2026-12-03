@@ -27,7 +27,7 @@ from notification_routing import codex_thread_uri
 from codex_session_names import CodexSessionNames
 from queue_resume import GPU_MODES, compute_counts, validate_condition
 from gpu_conditions import evaluate as evaluate_gpu_condition, read_gpu_sample
-from background_policy import next_main_index, resume_task, should_yield, validate_background
+from background_policy import main_tasks_ahead, next_main_index, resume_task, should_yield, validate_background
 from queue_order import move_pending
 from maintenance_policy import validate_maintenance, remember_run, purge_runs
 from download_handoff import resume_command as download_resume_command
@@ -243,7 +243,8 @@ class Console:
                                name=task.get("name") or task["id"], status=task["status"], ended=key[1],
                                started=task.get("started"),
                                exit_code=task.get("exit_code"), run_id=task.get("run_id"),
-                               stderr=task.get("stderr"))
+                               stderr=task.get("stderr"),
+                               **({"background": True} if task.get("background") else {}))
             seen.add(key)
         temporary = self.state_file.with_suffix(".tmp")
         with temporary.open("w", encoding="utf-8") as stream:
@@ -276,7 +277,10 @@ class Console:
                     and start < end and end >= cutoff and start <= now):
                 key = (run_id or task.get("task_id") or task.get("id"), start, end)
                 status = "completed" if task.get("status") == "reviewed" else task.get("status")
-                ranges[key] = {"start": start, "end": end, "kind": status}
+                row = {"start": start, "end": end, "kind": status}
+                if task.get("background") or ranges.get(key, {}).get("background"):
+                    row["background"] = True
+                ranges[key] = row
         return sorted(ranges.values(), key=lambda row: row["start"])
 
     def performance_events(self, now):
@@ -294,7 +298,11 @@ class Console:
                         and isinstance(stamp, (int, float)) and cutoff <= stamp <= now):
                     if kind == "started" and stamp == task.get("ended") and status == "cancelled" and task.get("pid") is None:
                         continue
-                    events[identity, kind, stamp] = {"at": stamp, "kind": kind, "name": name, "run": identity}
+                    key = (identity, kind, stamp)
+                    row = {"at": stamp, "kind": kind, "name": name, "run": identity}
+                    if task.get("background") or events.get(key, {}).get("background"):
+                        row["background"] = True
+                    events[key] = row
         return sorted(events.values(), key=lambda event: event["at"])
 
     def task_events(self, task_ids, after, wait):
@@ -774,6 +782,59 @@ class Console:
             self.schedule_once()
             time.sleep(0.2)
 
+    def task_status(self, task_id):
+        keys = ("name", "status", "phase", "run_id", "exit_code", "queue_held", "queue_resume_at")
+
+        def result(task, location, slot=None):
+            return dict(task_id=task_id, location=location, slot=slot,
+                        **{key: task[key] for key in keys if key in task})
+
+        with self.lock:
+            for slot, task in self.state["active"].items():
+                if task["id"] == task_id:
+                    return result(task, "active", slot)
+            for slot, location in (("main", "queue"), ("download", "downloads")):
+                queue = self.state[location]
+                for index, task in enumerate(queue):
+                    if task["id"] == task_id:
+                        status = result(task, location, slot)
+                        status["scheduling"] = self.pending_context(queue, index, slot)
+                        return status
+            for task in self.state["history"]:
+                if task["id"] == task_id:
+                    return result(task, "history")
+        return dict(task_id=task_id, location="not_found")
+
+    def pending_context(self, queue, index, slot):
+        """Describe a pending task while the owning console lock is held."""
+        task = queue[index]
+        main = slot == "main"
+        background = bool(task.get("background"))
+        position = (1 + sum(bool(other.get("background")) == background for other in queue[:index])
+                    if main else index + 1)
+        ahead = main_tasks_ahead(queue, index) if main else index
+        held = bool(task.get("queue_held"))
+        occupied = slot in self.state["active"]
+        paused = self.state["paused"]
+        condition = (self.state.get("queue_pause") or {}).get("condition") if paused else None
+        blockers = []
+        for blocked, reason in (
+            (self.shutdown_pending, "shutdown_pending"),
+            (main and held, "task_held"),
+            (main and paused, "main_paused"),
+            (main and self.notifying, "notification_in_progress"),
+            (occupied, "slot_occupied"),
+            (ahead > 0, "tasks_ahead"),
+        ):
+            if blocked:
+                blockers.append(reason)
+        return dict(queue="download" if not main else ("background" if background else "ordinary"),
+                    position=position, tasks_ahead=ahead, slot_occupied=occupied,
+                    queue_held=held, queue_resume_at=task.get("queue_resume_at"),
+                    hold_applies_to="current_stage" if main else "after_handoff",
+                    main_paused=paused, main_resume_condition=dict(condition) if condition else None,
+                    blockers=blockers)
+
     def schedule_once(self):
         with self.lock:
             if not self.shutdown_pending:
@@ -973,7 +1034,7 @@ class Console:
             change_phase(task, None, ended)
             task.update(status=status, exit_code=code, ended=ended, detail=detail)
             if purged:
-                fields = ("id", "run_id", "name", "started", "ended", "status")
+                fields = ("id", "run_id", "name", "started", "ended", "status", "background")
                 self.maintenance_transitions.append({key: task.get(key) for key in fields})
             if parked is None:
                 self.processes.pop(slot, None)
@@ -1399,6 +1460,11 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                         return
                     with console.lock:
                         self.reply(200, console.queue_resume_view())
+                elif target.path == "/api/task-status":
+                    ids = parse_qs(target.query, keep_blank_values=True).get("task_id", [])
+                    if len(ids) != 1 or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", ids[0]):
+                        raise ValueError("需要一个有效的任务 ID")
+                    self.reply(200, console.task_status(ids[0]))
                 elif target.path == "/api/task-events":
                     if self.headers.get("X-Console-Token") != token:
                         self.reply(403, {"error": "无效请求令牌"})

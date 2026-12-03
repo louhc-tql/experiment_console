@@ -66,7 +66,9 @@ SMTP 配置文件包含 `sender` 和 `authorization_code`，格式见 smtp.examp
 
 | 工具 | 自定义选项 |
 | --- | --- |
-| `enqueue_experiment.py` | `--port` 指定目标副本，默认 7862；`--pause-on-failure` 为新任务开启失败后暂停 |
+| `reserve_experiment.py` | `--port PORT --root DIR` 领号并创建同名目录，保存领号凭证 |
+| `enqueue_experiment.py` | `--port PORT --experiment-dir DIR` 从文件入队并保存回执，也支持原标准输入入口 |
+| `task_events.py` | `--experiment-dir DIR` 按回执查任务状态、等待并保存终态、显式确认 |
 | `windows_notification_listener.py` | `--port` 指定接收端口，默认 48765；`--console-only` 仅打印通知以便测试 |
 
 同时运行两个副本时，分别配置标题、端口和独立数据目录：
@@ -111,7 +113,16 @@ bash scripts/run_experiment.sh
 普通 stderr 由控制台捕获。网页查看及复制最多读取末尾 4 KiB，过滤 tqdm 进度条，
 服务终端和原始日志保留完整输出。
 
-命令行入队及通知订阅见 [Agent 操作指南](docs/agent-guide.md#领号与入队)。
+编号实验可用以下命令在本机领号和建档。假设返回目录为 `/home/wqh/report/v42`，写入标题从该编号开始的 `launch.sh` 后，再执行入队和等待命令。
+
+```bash
+python3 reserve_experiment.py --port 7862 --minimum 42 --root /home/wqh/report
+python3 enqueue_experiment.py --port 7862 --experiment-dir /home/wqh/report/v42
+python3 task_events.py --experiment-dir /home/wqh/report/v42 --wait 30 --expect-status completed
+python3 task_events.py --experiment-dir /home/wqh/report/v42 --ack-saved
+```
+
+先核验已收到的终态及产物，再运行最后一条确认命令。自定义文件名、无编号任务和原标准输入入口见 [Agent 操作指南](docs/agent-guide.md#领号与入队)。
 
 主队列按顺序执行。暂停后续执行时当前任务继续，下载槽继续处理下载。
 运行中任务可暂停、恢复或终止。进程组终止宽限期为 5 秒。
@@ -153,6 +164,7 @@ runs/<run_id>/ 保存 stdout、stderr、网页过滤日志、性能采样和脚�
 资源统计反映整机和整卡负载。短阶段可能没有样本。
 
 /performance 每 5 秒更新，后端内存保留约 60 分钟采样。
+空闲任务的运行区间和事件标记使用更浅的着色，事件列表标注「空闲任务」。
 两张图悬浮时选取同一采样点，并高亮右侧对应的任务事件。右侧按时间倒序显示最近一小时的开始和终态事件，同一次运行的事件用虚线连接。服务重启后资源采样窗口清空。
 历史中的阶段耗时和性能摘要随状态保存。
 单个数据目录仅允许运行一个服务。异常重启后，旧活动任务标记取消并提示核实，
