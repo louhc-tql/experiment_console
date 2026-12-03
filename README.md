@@ -66,8 +66,8 @@ SMTP 配置文件包含 `sender` 和 `authorization_code`，格式见 smtp.examp
 
 | 工具 | 自定义选项 |
 | --- | --- |
-| `reserve_experiment.py` | `--port PORT --root DIR` 领号并创建同名目录，保存领号凭证 |
-| `enqueue_experiment.py` | `--port PORT --experiment-dir DIR` 从文件入队并保存回执，也支持原标准输入入口 |
+| `reserve_experiment.py` | `--root DIR` 领号并创建同名目录，保存领号凭证 |
+| `enqueue_experiment.py` | `--experiment-dir DIR` 从文件入队并保存回执，也支持原标准输入入口 |
 | `task_events.py` | `--experiment-dir DIR` 按回执查任务状态、等待并保存终态、显式确认 |
 | `windows_notification_listener.py` | `--port` 指定接收端口，默认 48765；`--console-only` 仅打印通知以便测试 |
 
@@ -116,8 +116,8 @@ bash scripts/run_experiment.sh
 编号实验可用以下命令在本机领号和建档。假设返回目录为 `/home/wqh/report/v42`，写入标题从该编号开始的 `launch.sh` 后，再执行入队和等待命令。
 
 ```bash
-python3 reserve_experiment.py --port 7862 --minimum 42 --root /home/wqh/report
-python3 enqueue_experiment.py --port 7862 --experiment-dir /home/wqh/report/v42
+python3 reserve_experiment.py --minimum 42 --root /home/wqh/report
+python3 enqueue_experiment.py --experiment-dir /home/wqh/report/v42
 python3 task_events.py --experiment-dir /home/wqh/report/v42 --wait 30 --expect-status completed
 python3 task_events.py --experiment-dir /home/wqh/report/v42 --ack-saved
 ```
@@ -164,6 +164,8 @@ runs/<run_id>/ 保存 stdout、stderr、网页过滤日志、性能采样和脚�
 资源统计反映整机和整卡负载。短阶段可能没有样本。
 
 /performance 每 5 秒更新，后端内存保留约 60 分钟采样。
+主机图显示 CPU 利用率和 CPU、I/O、内存三条 PSI 压力曲线。PSI 使用相邻采样间 `some total` 的增量除以实际采样时长，表示至少一个任务因该资源停顿的时间比例。缺少内核指标或连续样本时留空。各曲线均为整机指标。
+首页顶部的 PSI 组显示三项最近采样读数，颜色与性能图对应，缺失值用「—」标记。
 空闲任务的运行区间和事件标记使用更浅的着色，事件列表标注「空闲任务」。
 两张图悬浮时选取同一采样点，并高亮右侧对应的任务事件。右侧按时间倒序显示最近一小时的开始和终态事件，同一次运行的事件用虚线连接。服务重启后资源采样窗口清空。
 历史中的阶段耗时和性能摘要随状态保存。
@@ -198,6 +200,12 @@ python windows_notification_listener.py --routes notification-routes.json
 ```
 
 也可在远端配置 `notify_workspace`，直接发送可匹配的标题片段。Windows 本地映射优先；点击通知时仅聚焦唯一匹配的已打开窗口。未指定目标时，仅在有一个 VS Code 窗口时聚焦。部署 Windows 接收端时保留同目录的 `notification_routing.py`，并重启接收器以重新注册点击协议。两个远端可以各用自己的 SSH 反向转发，共用 Windows 监听端口。环境变量 `EXPERIMENT_NOTIFY_SOURCE` 和 `EXPERIMENT_NOTIFY_WORKSPACE` 可覆盖远端配置。
+
+### 搜索已退出任务
+
+在主页面「已退出任务」标题行使用搜索框，支持任务名称、人工评注、执行命令、工作目录、任务 ID、Codex 会话 ID 和可用的会话名称，以及已保存的退出详情。关键词以空白分隔，每个词都须匹配，允许分布在不同字段。英文忽略大小写，结果沿用历史顺序。可缩小到名称或人工评注，也可按实际任务状态筛选。
+
+搜索时「全选当前结果」只选择可见的匹配任务。删除仍须确认，并按明确的任务 ID 提交。旧服务需在安全重启加载新版后使用搜索。
 
 ### 取消等待任务
 

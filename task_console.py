@@ -4,6 +4,7 @@ import argparse
 from collections import deque
 from datetime import datetime, time as daytime
 import fcntl
+import hashlib
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -25,6 +26,7 @@ from uuid import uuid4
 from send_notification import notification_request
 from notification_routing import codex_thread_uri
 from codex_session_names import CodexSessionNames
+from history_search import SESSION_ID_INDEX, STATUSES as HISTORY_STATUSES, search as search_history, snapshot as history_snapshot
 from queue_resume import GPU_MODES, compute_counts, validate_condition
 from gpu_conditions import evaluate as evaluate_gpu_condition, read_gpu_sample
 from background_policy import main_tasks_ahead, next_main_index, resume_task, should_yield, validate_background
@@ -76,6 +78,28 @@ def cpu_ticks():
     return sum(ticks), ticks[3], ticks[4]
 
 
+def pressure_totals(directory=Path("/proc/pressure")):
+    totals = {}
+    for resource in ("cpu", "io", "memory"):
+        try:
+            lines = (directory / resource).read_text().splitlines()
+            fields = next(line.split()[1:] for line in lines if line.startswith("some "))
+            total = int(dict(field.split("=", 1) for field in fields)["total"])
+        except (OSError, ValueError, KeyError, StopIteration):
+            continue
+        if total >= 0:
+            totals[resource] = total
+    return totals
+
+
+def pressure_percent(previous, current, seconds):
+    if seconds <= 0:
+        return {}
+    return {resource: round(min(100, (value - previous[resource]) / (seconds * 10000)), 2)
+            for resource, value in current.items()
+            if resource in previous and value >= previous[resource]}
+
+
 def change_phase(task, phase, at=None):
     at = time.time() if at is None else at
     current = task.pop("phase", None)
@@ -97,7 +121,8 @@ def record_performance(task, sample, run_dir):
     with (run_dir / "performance.jsonl").open("a", encoding="utf-8") as stream:
         stream.write(json.dumps({**sample, "phase": phase["name"]}) + "\n")
     summary = task.setdefault("performance", {}).setdefault(phase["name"], {})
-    values = {"cpu": sample["cpu"], "wait": sample["wait"]}
+    values = {"cpu": sample["cpu"]}
+    values.update({f"psi_{resource}": value for resource, value in sample.get("psi", {}).items()})
     for gpu in sample["gpu"]:
         values[f"gpu{gpu['index']}"] = gpu["usage"]
         values[f"vram{gpu['index']}"] = gpu["used"]
@@ -120,6 +145,8 @@ class Console:
         self.clear_on_ack = True
         self.title = None
         self.state_revision = 0
+        self.history_revision = 0
+        self.history_search_rows = ()
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.lease = (directory / "lock").open("a")
         fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -232,6 +259,10 @@ class Console:
         return low
 
     def save(self, state_changed=True):
+        history_rows = history_snapshot(self.state["history"])
+        if history_rows != self.history_search_rows:
+            self.history_search_rows = history_rows
+            self.history_revision += 1
         # Persist the agent feed in the same replace as task history, before push/email.
         events = self.state.setdefault("task_events", [])
         seen = {(event["task_id"], event["ended"]) for event in events}
@@ -1248,20 +1279,26 @@ class Console:
 
     def sample(self):
         previous = cpu_ticks()
-        deadline = time.monotonic() + SAMPLE_SECONDS
+        previous_pressure = pressure_totals()
+        previous_tick = time.monotonic()
+        deadline = previous_tick + SAMPLE_SECONDS
         while not self.stopping:
             time.sleep(max(0, deadline - time.monotonic()))
             deadline += SAMPLE_SECONDS
             if self.stopping:
                 return
             current = cpu_ticks()
+            current_pressure = pressure_totals()
+            tick = time.monotonic()
             delta = [new - old for new, old in zip(current, previous)]
             previous = current
             total, idle, wait = delta
             sample = {
                 "at": time.time(), "cpu": round(100 * (total - idle - wait) / max(total, 1), 1),
-                "wait": round(100 * wait / max(total, 1), 1), "gpu": [],
+                "psi": pressure_percent(previous_pressure, current_pressure, tick - previous_tick),
+                "gpu": [],
             }
+            previous_pressure, previous_tick = current_pressure, tick
             with self.lock:
                 pause = self.state.get("queue_pause")
                 condition = pause["condition"] if pause else {}
@@ -1380,6 +1417,17 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
     state_epoch = uuid4().hex
     session_names = CodexSessionNames()
 
+    def session_snapshot():
+        state = console.state
+        return session_names.lookup([*state["queue"], *state["downloads"], *state["history"],
+                                     *state["active"].values()])
+
+    def history_version(names):
+        ids = {row[SESSION_ID_INDEX].lower() for row in console.history_search_rows}
+        relevant = sorted((key, names[key]) for key in ids if key in names)
+        digest = hashlib.sha256(json.dumps(relevant, ensure_ascii=False).encode()).hexdigest()
+        return f"{state_epoch}-{console.history_revision}-{digest}"
+
     class Handler(BaseHTTPRequestHandler):
         def reply(self, status, data, content_type="application/json; charset=utf-8", etag=None):
             body = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode()
@@ -1419,11 +1467,26 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                             payload["events"] = console.performance_events(now)
                             payload["ranges"] = console.performance_ranges(now)
                     self.reply(200, payload)
+                elif target.path == "/api/history/search":
+                    params = parse_qs(target.query, keep_blank_values=True)
+                    if any(len(values) != 1 for values in params.values()):
+                        raise ValueError("每个历史搜索参数只能指定一次")
+                    query = params.get("q", [""])[0]
+                    scope = params.get("scope", ["all"])[0]
+                    status = params.get("status", [""])[0]
+                    if len(query) > 512 or scope not in {"all", "name", "note"} or status not in ("", *HISTORY_STATUSES):
+                        raise ValueError("历史搜索参数无效")
+                    with console.lock:
+                        names = session_snapshot()
+                        rows = console.history_search_rows
+                        version = history_version(names)
+                    self.reply(200, dict(search_history(rows, names, query, scope, status), revision=version))
                 elif target.path in {"/api/state", "/api/client"}:
                     capabilities = {
                         "token": token, "cwd": console.cwd,
                         "background_supported": True, "queue_reorder_supported": True, "queue_hold_supported": True,
                         "queue_cancel_supported": True, "maintenance_supported": True,
+                        "history_search_supported": True,
                         "download_resume_supported": True, "history_delete_supported": True, "settings_supported": True, "queue_resume_supported": True, "experiment_numbers_supported": True, "title": console.title or title,
                     }
                     if target.path == "/api/client" or parse_qs(target.query).get("view") == ["client"]:
@@ -1432,8 +1495,7 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                         metadata_only = parse_qs(target.query).get("view") == ["metadata"]
                         with console.lock:
                             if metadata_only:
-                                names = session_names.lookup([*console.state["queue"], *console.state["downloads"],
-                                                              *console.state["history"], *console.state["active"].values()])
+                                names = session_snapshot()
                             etag = (f'"{state_epoch}-{console.state_revision}-{int(console.shutdown_pending)}-{session_names.revision}"'
                                     if metadata_only else None)
                             if etag and self.headers.get("If-None-Match") == etag:
@@ -1444,6 +1506,7 @@ def handler_for(console, port, title="任务控制台", performance_title=None):
                             payload.update(capabilities, shutdown_pending=console.shutdown_pending)
                             if metadata_only:
                                 payload["codex_session_names"] = names
+                                payload["history_revision"] = history_version(names)
                             else:
                                 payload["samples"] = [console.samples[-1]] if console.samples else []
                             self.reply(200, payload, etag=etag)

@@ -24,6 +24,23 @@ def read_object(path):
     return result
 
 
+def add_connection_options(parser):
+    parser.add_argument("--port", type=int, help="显式指定控制台端口")
+    parser.add_argument("--config", type=Path, help="默认端口配置，亦可设置 EXPERIMENT_CONSOLE_CONFIG")
+
+
+def resolve_port(port, config, *recorded_ports):
+    candidates = [value for value in (port, *recorded_ports) if value is not None]
+    if not candidates:
+        source = config or os.environ.get("EXPERIMENT_CONSOLE_CONFIG")
+        candidates = [read_object(Path(source).expanduser()).get("port", 7862) if source else 7862]
+    if any(type(value) is not int or not 1 <= value <= 65535 for value in candidates):
+        raise ValueError("控制台端口必须是 1 到 65535 之间的整数")
+    if len(set(candidates)) != 1:
+        raise ValueError("--port、领号凭证或入队回执记录的控制台端口不一致")
+    return candidates[0]
+
+
 def atomic_create(path, value):
     """Publish a complete private file, refusing even a dangling target symlink."""
     path = Path(path)

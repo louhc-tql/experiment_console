@@ -1,6 +1,6 @@
 # Agent 操作指南
 
-在控制台仓库根目录执行以下命令。先按 [README 的启动说明](../README.md#启动)确认服务可访问。示例使用默认端口 `7862`，自定义部署或 SSH 转发时，所有客户端命令使用同一个实际连接端口。若 Codex 运行在另一台主机，在 Codex 主机保留一份仓库检出并配置转发。
+在控制台仓库根目录执行以下命令。先按 [README 的启动说明](../README.md#启动)确认服务可访问。领号、入队、队列控制与任务事件命令通常省略 `--port`，无需先查询控制台端口。已有领号凭证或入队回执时沿用其中记录的端口。其余场景读取 `--config FILE` 或 `EXPERIMENT_CONSOLE_CONFIG` 指定的 JSON 配置的 `port`，缺省为 `7862`。仅在主动选择其他实例或 SSH 转发端口时传 `--port`。显式端口与凭证或回执冲突时，工具会在请求前报错。若 Codex 运行在另一台主机，在 Codex 主机保留一份仓库检出并配置转发。
 
 ## 从场景选择操作
 
@@ -25,8 +25,8 @@
 先运行 `status` 查看是否已暂停、是否已有恢复条件。只有获准调整整个主队列的策略时，才在现有设置允许的情况下配置条件。若已有用户或其他 Agent 的暂停及恢复计划，应保留；需要改变时先与其确认。只需推迟一个实验时，可用 `--paused` 单独入队，资源合适后手动恢复该任务。GPU 条件目前只作用于全局主队列。
 
 ```bash
-python3 queue_control.py --port PORT status
-python3 queue_control.py --port PORT pause --mode gpu_idle --gpu 0 --duration 15
+python3 queue_control.py status
+python3 queue_control.py pause --mode gpu_idle --gpu 0 --duration 15
 ```
 
 最先考虑 `gpu_idle`，它等待目标 GPU 持续没有可检测到的计算进程。外部进程当前用显存较少，后续仍可能申请更多。仅在适合共享 GPU 且明确接受这种条件时选 `gpu_memory`。端口、GPU 编号和持续时间按实际环境替换。
@@ -37,7 +37,7 @@ python3 queue_control.py --port PORT pause --mode gpu_idle --gpu 0 --duration 15
 
 1. **交给控制台等待资源。** 恢复条件设置成功后，由控制台采样、判断持续时间并自动恢复主队列。获准启动的实验可当即入队，无需先等 GPU 释放。
 2. **用任务事件跟进结果。** 入队后，若当前目标仍依赖结果，直接按[等待与确认](#等待与确认)使用入队回执等待任务事件。一次等待超时只表示本轮未收到目标事件，应继续等待同一任务。不要把超时当作重新检查 GPU 的理由，也不要并行启动探针任务，或周期性调用 `nvidia-smi`、其他独立 GPU 查询或控制台状态接口来等待资源释放。
-3. **有具体异常时再诊断。** 比如控制台报告采样不可用，或已知恢复条件满足但主队列仍未恢复，优先用 `python3 queue_control.py --port PORT status` 读取控制台正在评估的条件、样本是否可用及满足时长。这是按需诊断入口。正常的资源预检、实验显存需求估算，以及为定位具体异常所需的独立检查仍可使用 `nvidia-smi`。
+3. **有具体异常时再诊断。** 比如控制台报告采样不可用，或已知恢复条件满足但主队列仍未恢复，优先用 `python3 queue_control.py status` 读取控制台正在评估的条件、样本是否可用及满足时长。这是按需诊断入口。正常的资源预检、实验显存需求估算，以及为定位具体异常所需的独立检查仍可使用 `nvidia-smi`。
 
 ## 安装与配置
 
@@ -53,7 +53,7 @@ python3 configure_codex_notifications.py --port 7862
 先读目标项目的 `AGENTS.md`，核对实际端口、编号下界、入口和实验档案规则。以下示例在控制台仓库根目录运行，使用本机的 7862 和报告根目录。领号后使用返回的 `experiment_dir` 及 `number`。
 
 ```bash
-python3 reserve_experiment.py --port 7862 --minimum 42 --root /home/wqh/report
+python3 reserve_experiment.py --minimum 42 --root /home/wqh/report
 ```
 
 控制台在多会话间统一分配编号。假设这次返回 `v42`，在实际返回的目录写入以下 `launch.sh`。
@@ -67,10 +67,10 @@ bash scripts/run_experiment.sh
 获准执行后，用同一端口入队。
 
 ```bash
-python3 enqueue_experiment.py --port 7862 --experiment-dir /home/wqh/report/v42
+python3 enqueue_experiment.py --experiment-dir /home/wqh/report/v42
 ```
 
-领号工具以实际预留编号新建目录，并写入仅当前用户可读写的 `reservation.json`。入队工具读该凭证和 `launch.sh`，核对标题开头的编号，将回执原子写入 `console-receipt.json`。控制台令牌和领号令牌均不会打印。固定后缀可用 `--number v42a`。已有目录可以用领号工具的 `--directory DIR`，或用 `--output FILE` 指定凭证。非标准布局使用入队工具的 `--file LAUNCH --reservation-file PROOF --receipt RECEIPT`。无需领号的任务可省略 `--reservation-file`，也可用 `python3 enqueue_experiment.py --port 7862 < launch-block.txt` 走原标准输入入口。
+领号工具以实际预留编号新建目录，并写入仅当前用户可读写的 `reservation.json`。入队工具读该凭证和 `launch.sh`，核对标题开头的编号，将回执原子写入 `console-receipt.json`。控制台令牌和领号令牌均不会打印。固定后缀可用 `--number v42a`。已有目录可以用领号工具的 `--directory DIR`，或用 `--output FILE` 指定凭证。非标准布局使用入队工具的 `--file LAUNCH --reservation-file PROOF --receipt RECEIPT`。无需领号的任务可省略 `--reservation-file`，也可用 `python3 enqueue_experiment.py < launch-block.txt` 走原标准输入入口。
 
 若编号与旧目录冲突，旧档保留，已领凭证的位置会随错误返回。若领号结果未知，工具保留本次请求标记，缺少凭证时控制台无法查明这次领号的归属。再次运行 `--root` 会发起新的领号请求。入队结果未知时，按原参数执行同一个文件入队命令，工具先核对已绑定任务并尝试补回执。绑定尚未确认时，工具保留待确认标记。已有匹配回执会直接返回。
 
@@ -118,9 +118,9 @@ python3 task_events.py --experiment-dir /home/wqh/report/v42 --ack-saved
 入队默认登记通知订阅，可用 `--no-subscribe` 跳过。一旦入队，订阅失败可单独补登记。已有按任务 ID 操作的命令仍可直接使用。
 
 ```bash
-python3 task_events.py --port 7862 --subscribe TASK_ID
-python3 task_events.py --port 7862 --wait 30 TASK_ID
-python3 task_events.py --port 7862 --ack EVENT_ID TASK_ID
+python3 task_events.py --subscribe TASK_ID
+python3 task_events.py --wait 30 TASK_ID
+python3 task_events.py --ack EVENT_ID TASK_ID
 ```
 
 完成、失败和取消事件持久化。控制台重启或 Windows 通知投递失败后可以补读，可用 `--after CURSOR` 显式读取对应位置之后的事件。维护任务成功后会自动清理控制台记录，需核对任务产物或约定的完成标记。
@@ -137,7 +137,7 @@ CLI 默认用 `CODEX_THREAD_ID` 隔离订阅。若环境未提供该变量且需
 
 ## API 速查
 
-除单任务状态查询外，获取 `GET /api/client` 返回的令牌，作为下列请求的 `X-Console-Token`。常规操作优先使用上面的 CLI。
+除单任务状态和历史搜索查询外，获取 `GET /api/client` 返回的令牌，作为下列请求的 `X-Console-Token`。常规操作优先使用上面的 CLI。
 
 | 操作 | 接口 |
 | --- | --- |
@@ -145,5 +145,6 @@ CLI 默认用 `CODEX_THREAD_ID` 隔离订阅。若环境未提供该变量且需
 | 核对领号或提交 | `POST /api/experiment-numbers/verify`。传 `number` 和 `reservation_token`，返回已绑定的 `task_id`，未提交时为 `null`。 |
 | 提交 | `POST /api/action`。使用预留编号时，任务标题以该编号开头，提交体附上 `reservation_token`。每项预留只能绑定一次。 |
 | 单任务状态 | `GET /api/task-status?task_id=TASK_ID`。返回单个任务及其排队上下文，未找到时返回 `location: not_found`。 |
+| 查找历史任务与人工评注 | `GET /api/history/search?q=ROI%20显存&scope=all&status=reviewed`。按空白分词、跨字段 AND 匹配已保存的历史；`scope` 可为 `all`、`name`、`note`，可省略状态筛选。返回任务 ID、命中字段和短摘要，无需拉取全部历史详情。 |
 | 读取事件 | `GET /api/task-events`。接受重复的 `task_id` 参数、`after` 游标和 0–30 秒的 `wait`。客户端可通过接续请求实现更长等待。 |
 | 主队列控制 | 见[队列条件恢复 API](queue-resume.md#http-接口与持久化)。 |

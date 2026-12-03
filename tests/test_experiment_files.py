@@ -50,6 +50,8 @@ class FileWorkflowTests(unittest.TestCase):
                 if url.path == "/api/state":
                     return self.respond({"active": {}, "history": [], "downloads": [],
                                          "queue": list(fixture.submissions.values())})
+                if url.path == "/api/queue-resume":
+                    return self.respond({"paused": False})
                 params = parse_qs(url.query)
                 if url.path == "/api/task-status":
                     task_id, = params["task_id"]
@@ -111,12 +113,16 @@ class FileWorkflowTests(unittest.TestCase):
     def port(self):
         return str(self.server.server_port)
 
-    def cli(self, command, *options, env_session="original-thread", code=0, default_port=True):
+    def cli(self, command, *options, env_session="original-thread", code=0, default_port=True, config=None):
         argv = [sys.executable, str(ROOT / f"{command}.py")]
         if default_port:
             argv += ["--port", self.port]
+        env = dict(os.environ, HOME=str(self.directory), CODEX_THREAD_ID=env_session)
+        env.pop("EXPERIMENT_CONSOLE_CONFIG", None)
+        if config is not None:
+            env["EXPERIMENT_CONSOLE_CONFIG"] = str(config)
         result = subprocess.run([*argv, *map(str, options)], input="", text=True, capture_output=True,
-                                env=dict(os.environ, HOME=str(self.directory), CODEX_THREAD_ID=env_session),
+                                env=env,
                                 cwd=self.directory, timeout=15)
         self.assertEqual(result.returncode, code, result.stderr)
         self.assertNotIn(SECRET, result.stdout + result.stderr)
@@ -127,6 +133,30 @@ class FileWorkflowTests(unittest.TestCase):
         directory = Path(json.loads(result.stdout)["experiment_dir"])
         (directory / "launch.sh").write_text(f"# task: {suffix} · Fixture\n# cwd: {directory}\ntrue\n")
         return directory
+
+    def test_port_defaults_to_config_then_follows_the_task_records(self):
+        config = self.directory / "console.json"
+        config.write_text(json.dumps({"port": int(self.port)}))
+        other = self.directory / "other.json"
+        other.write_text(json.dumps({"port": True}))
+        reserved = self.cli("reserve_experiment", "--root", self.directory, "--number", "v42a",
+                            "--config", config, default_port=False, config=other)
+        directory = Path(json.loads(reserved.stdout)["experiment_dir"])
+        (directory / "launch.sh").write_text(f"# task: v42a · Fixture\n# cwd: {directory}\ntrue\n")
+        self.cli("enqueue_experiment", "--experiment-dir", directory, "--port", "1",
+                 code=2, default_port=False, config=config)
+        reply = json.loads(self.cli("enqueue_experiment", "--experiment-dir", directory,
+                                    default_port=False, config=other).stdout)
+        self.assertEqual(reply["port"], int(self.port))
+        status = self.cli("task_events", "--experiment-dir", directory, "--status",
+                          default_port=False, config=other)
+        self.assertEqual(json.loads(status.stdout)["task_id"], reply["task_id"])
+        self.cli("task_events", "--port", "1", "--experiment-dir", directory, "--status",
+                 code=1, default_port=False, config=config)
+        response = self.cli("queue_control", "status", config=config, default_port=False)
+        self.assertEqual(json.loads(response.stdout), {"paused": False})
+        self.cli("queue_control", "status", config=other, default_port=False, code=1)
+        self.cli("queue_control", "status", config=other)
 
     def test_file_workflow_and_saved_ack_uses_original_session(self):
         directory = self.prepare()

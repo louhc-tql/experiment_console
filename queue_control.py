@@ -5,6 +5,7 @@ import json
 import os
 
 from enqueue_experiment import parse_resume_time
+from experiment_files import add_connection_options, resolve_port
 from notification_routing import codex_thread_uri
 from queue_resume import GPU_MODES, validate_condition
 from task_events import console_event_request
@@ -12,7 +13,7 @@ from task_events import console_event_request
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=7862)
+    add_connection_options(parser)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("status")
     commands.add_parser("resume")
@@ -24,14 +25,13 @@ def main():
         flags.add_argument("--duration", type=float, default=15)
         flags.add_argument("--minimum-mib", type=int)
     args = parser.parse_args()
-    if not 1 <= args.port <= 65535:
-        parser.error("端口必须在 1 到 65535 之间")
 
     def request(path, data=None):
         payload = json.dumps(data, allow_nan=False).encode() if data is not None else None
         return console_event_request(args.port, path, 5, payload)
 
     try:
+        args.port = resolve_port(args.port, args.config)
         if args.command == "status":
             result = request("/api/queue-resume")
         elif args.command == "resume":

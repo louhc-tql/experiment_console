@@ -11,15 +11,15 @@ GPU 条件默认持续 15 秒。设为 0 时由第一份满足要求的有效采
 ## Agent 工具
 
 ```bash
-python3 queue_control.py --port 7862 status
-python3 queue_control.py --port 7862 pause --mode gpu_idle --gpu 0 --duration 15
-python3 queue_control.py --port 7862 update --mode gpu_memory --gpu 0 --minimum-mib 20480 --duration 15
-python3 queue_control.py --port 7862 update --mode time --at '2027-01-01T08:00:00+08:00'
-python3 queue_control.py --port 7862 update --mode manual
-python3 queue_control.py --port 7862 resume
+python3 queue_control.py status
+python3 queue_control.py pause --mode gpu_idle --gpu 0 --duration 15
+python3 queue_control.py update --mode gpu_memory --gpu 0 --minimum-mib 20480 --duration 15
+python3 queue_control.py update --mode time --at '2027-01-01T08:00:00+08:00'
+python3 queue_control.py update --mode manual
+python3 queue_control.py resume
 ```
 
-端口以实际部署为准。定时时间支持 ISO 8601，将示例时间替换为实际的未来时间。省略时区时使用执行命令的机器的系统时区。Agent 可在一次请求中暂停并指定条件，编辑现有暂停使用 `update`。设置成功后的入队、事件等待和按需诊断见 [Agent 操作指南](agent-guide.md#设置后的工作流)。
+默认端口由客户端配置决定，缺省为 7862。定时时间支持 ISO 8601，将示例时间替换为实际的未来时间。省略时区时使用执行命令的机器的系统时区。Agent 可在一次请求中暂停并指定条件，编辑现有暂停使用 `update`。设置成功后的入队、事件等待和按需诊断见 [Agent 操作指南](agent-guide.md#设置后的工作流)。
 
 ## HTTP 接口与持久化
 

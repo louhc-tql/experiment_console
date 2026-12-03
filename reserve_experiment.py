@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 from urllib.error import HTTPError
 
-from experiment_files import atomic_create, read_object, require_available, title_number
+from experiment_files import add_connection_options, atomic_create, read_object, require_available, resolve_port, title_number
 from task_events import console_event_request
 
 
@@ -82,7 +82,7 @@ def reserve_under_root(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", required=True, type=int)
+    add_connection_options(parser)
     names = parser.add_mutually_exclusive_group()
     names.add_argument("--minimum", type=int)
     names.add_argument("--number", help="显式预留带小写字母后缀的编号")
@@ -91,12 +91,11 @@ def main():
     outputs.add_argument("--directory", "--experiment-dir", type=Path, help="在已有目录中保存 reservation.json")
     outputs.add_argument("--root", type=Path, help="领号后在已有根目录创建编号子目录及 reservation.json")
     args = parser.parse_args()
-    if not 1 <= args.port <= 65535:
-        parser.error("端口必须在 1 到 65535 之间")
     if args.minimum is not None and not 1 <= args.minimum <= 10**9:
         parser.error("--minimum 必须在 1 到 10 亿之间")
     args.request = {"number": args.number} if args.number is not None else {"minimum": args.minimum or 1}
     try:
+        args.port = resolve_port(args.port, args.config)
         output, number = reserve_under_root(args) if args.root else reserve(args)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"{error}\n")

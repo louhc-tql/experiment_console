@@ -11,7 +11,10 @@ import sys
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from experiment_files import TASK_ID, atomic_create, digest, read_object, require_available, title_number
+from experiment_files import (
+    TASK_ID, add_connection_options, atomic_create, digest, read_object, require_available,
+    resolve_port, title_number,
+)
 from notification_routing import codex_thread_uri
 from task_events import cache_token, console_event_request, subscribe
 
@@ -108,7 +111,7 @@ def submission_file(path, port, payload, args, proof, base, fingerprint):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int)
+    add_connection_options(parser)
     parser.add_argument("--file", type=Path, help="从文件读取启动块，默认读取 stdin")
     parser.add_argument("--experiment-dir", type=Path, help="默认使用目录中的 launch.sh、reservation.json 与 console-receipt.json")
     parser.add_argument("--receipt", type=Path, help="保存回执，已有文件不会被覆盖")
@@ -133,10 +136,6 @@ def main():
         args.receipt = args.receipt or args.experiment_dir / "console-receipt.json"
         if args.reservation_token is None:
             args.reservation_file = args.reservation_file or args.experiment_dir / "reservation.json"
-    if args.port is None and (args.file or args.reservation_file or args.receipt):
-        parser.error("文件工作流须显式指定 --port")
-    if args.port is None:
-        args.port = 7862
     if args.reservation_file and not args.receipt:
         parser.error("--reservation-file 须配合 --receipt，或使用 --experiment-dir")
     resume_at = None
@@ -145,9 +144,13 @@ def main():
             resume_at = parse_resume_time(args.resume_at)
         except (ValueError, OverflowError, OSError):
             parser.error("--resume-at 须使用包含日期和时间的 ISO 8601 格式")
-    if not 1 <= args.port <= 65535:
-        parser.error("端口必须在 1 到 65535 之间")
     proof = None
+    receipt_port = None
+    if args.receipt and args.receipt.is_file() and not args.receipt.is_symlink():
+        try:
+            receipt_port = read_object(args.receipt).get("port")
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"未发送提交：{error}\n")
     try:
         payload = parse_block(args.file.read_text(encoding="utf-8") if args.file else sys.stdin.read())
         if args.reservation_file:
@@ -155,9 +158,8 @@ def main():
             if (not isinstance(proof.get("number"), str) or proof["number"] != title_number(payload.get("name", ""))
                     or not isinstance(proof.get("reservation_token"), str) or not proof["reservation_token"]):
                 raise ValueError("领号文件无效，或编号与启动块的 # task 标题不匹配")
-            if "port" in proof and proof["port"] != args.port:
-                raise ValueError("领号文件记录的控制台端口与 --port 不匹配")
             args.reservation_token = proof["reservation_token"]
+        args.port = resolve_port(args.port, args.config, (proof or {}).get("port"), receipt_port)
         if args.codex_thread_id is not None:
             codex_thread_uri(args.codex_thread_id)
             payload["codex_thread_id"] = args.codex_thread_id

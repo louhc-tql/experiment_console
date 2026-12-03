@@ -13,12 +13,19 @@ header strong{font-size:21px}
 .header-status{justify-self:end;display:flex;align-items:center;justify-content:flex-end;gap:18px;flex-wrap:wrap}
 .header-status label{white-space:nowrap}
 #performance,#metrics{display:flex;align-items:center}
+#metrics{flex-wrap:wrap;row-gap:8px;min-width:0}
 .metric{padding:0 16px;border-right:1px solid #28374a;white-space:nowrap}
 .metric-label{font-size:12px;color:#b2c6e0;margin-right:8px}
 .metric-value{font-size:17px;font-weight:700}
 .metric small{font-size:11px;margin-left:10px}
 .track{height:2px;margin-top:5px;background:#263542}
 .track span{display:block;height:100%;background:#75a9c6}
+.psi-metric{display:flex;align-items:center;gap:10px;max-width:100%;padding-inline:12px}
+.psi-metric .metric-label{margin-right:0}
+.psi-reading{display:grid;justify-items:center;font-size:11px;line-height:1.25;color:#b2c6e0}
+.psi-reading strong{min-width:6ch;font-size:13px;font-variant-numeric:tabular-nums;text-align:center}
+.psi-cpu strong{color:#f0ad79}.psi-io strong{color:#86b5ff}.psi-memory strong{color:#d3a0fc}
+@media(max-width:1100px){#performance{flex-wrap:wrap}header{grid-template-columns:minmax(0,1fr)}.header-status{justify-self:start}}
 .performance-actions{display:flex;align-items:center;gap:2px}
 #show-chart{display:inline-flex;align-items:center;padding:4px 6px;color:#acbccc;border-radius:5px}
 #show-chart:hover{color:#e4edf7;background:#334963}
@@ -92,9 +99,27 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b28;padding:12px 
 #history details.card>summary::before{display:none}
 #history .history-status{grid-column:1;grid-row:1;display:flex;align-items:stretch;gap:6px}
 #history .history-summary-line{grid-column:2}
-.history-heading{display:flex;align-items:center;gap:8px}
+.history-heading{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .history-heading h2{margin-right:auto}
-.history-controls:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:6px}
+.history-controls:not([hidden]){display:flex;flex-basis:100%;order:1;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:6px}
+.history-search:not([hidden]){display:flex;flex:0 1 390px;min-width:min(100%,290px);margin-left:auto;align-items:center;gap:5px}
+.history-query{position:relative;flex:1;min-width:0}
+.history-query svg{position:absolute;left:8px;top:50%;transform:translateY(-50%);pointer-events:none;color:#a9bbd0}
+.history-query input{width:100%;padding:5px 28px 5px 27px}
+.history-query button{position:absolute;right:2px;top:50%;transform:translateY(-50%);background:transparent;padding:2px 6px}
+.history-search select{
+  appearance:none;min-width:0;padding:5px 24px 5px 8px;font:inherit;font-size:13px;line-height:1.5;
+  color:#dce7f3;border:1px solid #43546b;border-radius:8px;cursor:pointer;
+  background:linear-gradient(45deg,transparent 50%,#a9bbd0 50%) right 14px center/4px 4px no-repeat,
+    linear-gradient(135deg,#a9bbd0 50%,transparent 50%) right 10px center/4px 4px no-repeat,#0f1926;
+}
+.history-search select:hover{background-color:#1d2939;border-color:#647a96}
+.history-search select:focus-visible{outline:2px solid #86b5df;outline-offset:2px}
+.history-search select option{background:#182332;color:#e5edf8}
+@media(forced-colors:active){.history-search select{appearance:auto;background:Canvas;color:CanvasText;padding-right:8px}}
+.history-search-status:not([hidden]){display:block;margin:4px 0;color:#a9bbd0}
+.history-match{display:block;flex-basis:100%;color:#a9bbd0;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.history-match mark{color:inherit;background:#39485a;border-radius:2px}
 .history-summary-line{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;overflow-wrap:anywhere}
 .history-result{display:inline-flex;gap:5px;align-items:baseline;justify-content:flex-end;margin-left:auto;white-space:nowrap;text-align:right}
 .history-exit-code{display:inline-block;width:3ch;font-variant-numeric:tabular-nums;text-align:left}
@@ -243,11 +268,24 @@ canvas{width:100%;height:230px}
 <main>
   <section><div class="history-heading"><h2 id="history-title">已退出任务</h2>
     <div class="history-controls" id="history-controls" hidden>
-      <label><input type="checkbox" id="history-select-all"> 全选历史记录</label>
+      <label><input type="checkbox" id="history-select-all"> <span id="history-select-label">全选历史记录</span></label>
       <button type="button" id="history-delete" disabled>删除所选记录</button>
     </div>
+    <div class="history-search" id="history-search" role="search" aria-label="历史任务" hidden>
+      <div class="history-query">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.5"/><path d="m10 10 4 4"/></svg>
+        <input id="history-query" type="text" aria-label="搜索历史任务" placeholder="搜索历史任务…" maxlength="512">
+        <button type="button" id="history-search-clear" aria-label="清除搜索和筛选" hidden>×</button>
+      </div>
+      <select id="history-scope" aria-label="搜索字段">
+        <option value="all">全部字段</option><option value="name">名称</option><option value="note">人工评注</option>
+      </select>
+      <select id="history-status" aria-label="任务状态">
+        <option value="">全部状态</option><option value="completed">已完成</option><option value="reviewed">已审阅</option><option value="failed">失败</option><option value="cancelled">已取消</option><option value="saved">已保存</option>
+      </select>
+    </div>
     <button type="button" id="history-edit" aria-expanded="false" aria-controls="history-controls">编辑</button>
-  </div><div id="history"></div></section>
+  </div><small class="history-search-status" id="history-search-status" role="status" hidden></small><div id="history"></div></section>
   <section class="queue-section">
     <div class="queue-heading">
       <div class="queue-heading-main">
@@ -501,6 +539,170 @@ function reviewEditor(task) {
 const selectedHistory = new Set();
 let deletingHistory = false;
 let editingHistory = false;
+let visibleHistory = [];
+let historyCriteria = null, historyResult = null, historyError = '';
+let historySearchTimer, historySearchAbort, historySearchSequence = 0, historySearchPending = false;
+let historyRequestedRevision, composingHistoryQuery = false;
+
+function invalidateHistorySearch() {
+  clearTimeout(historySearchTimer);
+  historySearchAbort?.abort();
+  return ++historySearchSequence;
+}
+
+function requestHistorySearch(delay = 0) {
+  const sequence = invalidateHistorySearch();
+  if (!historyCriteria || composingHistoryQuery) return;
+  historyRequestedRevision = state.history_revision;
+  historySearchPending = true;
+  historyError = '';
+  const query = new URLSearchParams(historyCriteria);
+  historySearchTimer = setTimeout(async () => {
+    const controller = new AbortController();
+    historySearchAbort = controller;
+    try {
+      const result = await json('/api/history/search?' + query, {signal:controller.signal});
+      if (sequence === historySearchSequence) historyResult = result;
+    } catch (error) {
+      if (sequence === historySearchSequence) historyError = '搜索失败 · ' + error.message;
+    } finally {
+      if (sequence === historySearchSequence) {
+        historySearchPending = false;
+        renderHistory();
+      }
+    }
+  }, delay);
+}
+
+function updateHistorySearch(delay) {
+  if (!state?.history_search_supported) return;
+  const q = $('history-query').value.trim(), scope = $('history-scope').value, status = $('history-status').value;
+  const criteria = q || scope !== 'all' || status ? {q, scope, status} : null;
+  if (JSON.stringify(criteria) === JSON.stringify(historyCriteria)) {
+    if (historyCriteria && (historySearchPending || historyError)) {
+      requestHistorySearch(delay);
+      renderHistory();
+    }
+    return;
+  }
+  invalidateHistorySearch();
+  historyCriteria = criteria;
+  historyResult = null;
+  historyError = '';
+  historySearchPending = false;
+  selectedHistory.clear();
+  if (criteria) requestHistorySearch(delay);
+  renderHistory();
+}
+
+$('history-query').addEventListener('compositionstart', () => {
+  composingHistoryQuery = true;
+  invalidateHistorySearch();
+});
+$('history-query').addEventListener('compositionend', () => {
+  composingHistoryQuery = false;
+  updateHistorySearch(300);
+  if (historyCriteria && historyRequestedRevision !== state.history_revision && !historySearchPending) {
+    requestHistorySearch();
+    renderHistory();
+  }
+});
+$('history-query').oninput = event => {
+  if (!event.isComposing && !composingHistoryQuery) updateHistorySearch(300);
+};
+$('history-query').onkeydown = event => {
+  if (event.key === 'Enter' && !event.isComposing && !composingHistoryQuery && historyError) updateHistorySearch(0);
+};
+for (const id of ['history-scope', 'history-status']) $(id).onchange = () => updateHistorySearch(0);
+$('history-search-clear').onclick = () => {
+  $('history-query').value = '';
+  $('history-scope').value = 'all';
+  $('history-status').value = '';
+  updateHistorySearch(0);
+  $('history-query').focus();
+};
+
+function historyMatch(snippet) {
+  const labels = {note:'人工评注', detail:'退出详情', command:'执行命令', cwd:'工作目录',
+    codex_session_name:'Codex 会话', codex_thread_id:'Codex 会话 ID', id:'任务 ID'};
+  const summary = node('small', labels[snippet.field] + ' · ' + (snippet.leading ? '…' : ''), 'history-match');
+  const chars = Array.from(snippet.text);
+  let cursor = 0;
+  for (const [start, end] of snippet.marks) {
+    summary.append(chars.slice(cursor, start).join(''), node('mark', chars.slice(start, end).join('')));
+    cursor = end;
+  }
+  summary.append(chars.slice(cursor).join('') + (snippet.trailing ? '…' : ''));
+  return summary;
+}
+
+const historyCards = new Map();
+function renderHistory() {
+  const history = state.history;
+  const supported = state.history_search_supported === true;
+  $('history-search').hidden = !supported;
+  if (!supported && historyCriteria) {
+    invalidateHistorySearch();
+    historyCriteria = historyResult = null;
+    historySearchPending = false;
+    historyError = '';
+    selectedHistory.clear();
+  }
+  if (historyCriteria && !composingHistoryQuery && historyRequestedRevision !== state.history_revision) {
+    requestHistorySearch();
+  }
+  $('history-search-clear').hidden = !historyCriteria;
+  const matches = new Map(historyResult?.results.map(result => [result.task_id, result]));
+  visibleHistory = historyCriteria ? history.filter(task => matches.has(task.id)) : history;
+  const visibleIds = new Set(visibleHistory.map(task => task.id));
+  const existing = new Set(history.map(task => task.id));
+  for (const id of selectedHistory) if (!visibleIds.has(id)) selectedHistory.delete(id);
+  for (const id of reviewDrafts.keys()) if (!existing.has(id)) reviewDrafts.delete(id);
+  for (const id of historyCards.keys()) {
+    if (existing.has(id)) continue;
+    historyCards.delete(id);
+    expanded.delete(id);
+  }
+
+  const title = '已退出任务 · ' + (historyCriteria && historyResult
+    ? visibleHistory.length + ' / ' : '') + history.length + ' 项';
+  $('history-title').textContent = title;
+  const status = $('history-search-status');
+  const message = historySearchPending ? '正在搜索…' : historyError;
+  if (status.textContent !== message) status.textContent = message;
+  status.hidden = !message;
+
+  const list = $('history');
+  const cards = visibleHistory.map(task => {
+    const snippet = matches.get(task.id)?.snippet;
+    const signature = JSON.stringify(task);
+    let cached = historyCards.get(task.id);
+    if (cached?.signature !== signature) {
+      cached = {signature, card:historical(task)};
+      historyCards.set(task.id, cached);
+    }
+    const matchSignature = JSON.stringify(snippet);
+    if (cached.matchSignature !== matchSignature) {
+      cached.card.querySelector('.history-match')?.remove();
+      if (snippet) cached.card.querySelector('.history-summary-line').append(historyMatch(snippet));
+      cached.matchSignature = matchSignature;
+    }
+    return cached.card;
+  });
+  if (!cards.length && !message) {
+    const empty = history.length ? '没有匹配的历史任务' : '暂无历史任务';
+    if (list.firstChild?.textContent !== empty || list.children.length !== 1) {
+      list.replaceChildren(node('p', empty, 'muted'));
+    }
+  } else {
+    const used = new Set(cards);
+    for (const child of [...list.children]) if (!used.has(child)) child.remove();
+    for (let i = 0; i < cards.length; i++) {
+      if (list.children[i] !== cards[i]) list.insertBefore(cards[i], list.children[i] || null);
+    }
+  }
+  syncHistorySelection();
+}
 
 $('history-edit').onclick = () => {
   editingHistory = !editingHistory;
@@ -516,19 +718,26 @@ $('history-edit').onclick = () => {
 };
 
 function syncHistorySelection() {
-  const history = state?.history || [];
+  const history = visibleHistory;
+  const blocked = deletingHistory || historySearchPending || Boolean(historyError);
   const all = $('history-select-all');
   all.checked = history.length > 0 && selectedHistory.size === history.length;
   all.indeterminate = selectedHistory.size > 0 && !all.checked;
-  all.disabled = deletingHistory || !history.length;
+  all.disabled = blocked || !history.length;
+  $('history-select-label').textContent = historyCriteria ? '全选当前结果' : '全选历史记录';
+  for (const check of $('history').querySelectorAll('input[data-history-id]')) {
+    check.hidden = !editingHistory;
+    check.disabled = blocked;
+    check.checked = selectedHistory.has(check.dataset.historyId);
+  }
   const remove = $('history-delete');
-  remove.disabled = deletingHistory || !selectedHistory.size;
+  remove.disabled = blocked || !selectedHistory.size;
   remove.textContent = selectedHistory.size ? '删除所选记录（' + selectedHistory.size + '）' : '删除所选记录';
 }
 
 $('history-select-all').onchange = event => {
   selectedHistory.clear();
-  if (event.target.checked) state.history.forEach(task => selectedHistory.add(task.id));
+  if (event.target.checked) visibleHistory.forEach(task => selectedHistory.add(task.id));
   $('history').querySelectorAll('input[data-history-id]').forEach(check => {
     check.checked = selectedHistory.has(check.dataset.historyId);
   });
@@ -536,8 +745,8 @@ $('history-select-all').onchange = event => {
 };
 
 $('history-delete').onclick = async () => {
-  const ids = [...selectedHistory];
-  if (!ids.length || deletingHistory ||
+  const ids = visibleHistory.filter(task => selectedHistory.has(task.id)).map(task => task.id);
+  if (!ids.length || deletingHistory || historySearchPending || historyError ||
       !confirm('删除 ' + ids.length + ' 条历史记录？运行日志和实验产物仍保留。')) return;
   deletingHistory = true;
   syncHistorySelection();
@@ -1300,14 +1509,13 @@ function renderQueueResume() {
 }
 
 function render() {
-  const {history, downloads, active: running, queue, paused} = state;
+  const {downloads, active: running, queue, paused} = state;
   renderQueueResume();
   if (suspendedQueuePlans.size) {
     const waitingIds = new Set([...queue, ...downloads].map(task => task.id));
     if (running.download) waitingIds.add(running.download.id);
     for (const id of suspendedQueuePlans.keys()) if (!waitingIds.has(id)) suspendedQueuePlans.delete(id);
   }
-  $('history-title').textContent = '已退出任务 ' + history.length + ' 项';
   const historyEdit = $('history-edit');
   historyEdit.disabled = state.history_delete_supported !== true;
   historyEdit.title = historyEdit.disabled ? '控制台后端尚未加载批量删除接口，请在任务结束后重启控制台' : '';
@@ -1324,16 +1532,7 @@ function render() {
   const heldCount = ordinary.filter(task => task.queue_held).length;
   $('queue-title').textContent = '执行与队列 · ' + (ordinary.length - heldCount) + ' 项待执行' +
     (heldCount ? ' · ' + heldCount + ' 项暂停' : '');
-  // Preserve open historical cards and scroll position while polling.
-  const list = $('history');
-  const signature = JSON.stringify(history);
-  if (list.dataset.signature !== signature) {
-    list.dataset.signature = signature;
-    list.replaceChildren(...history.map(historical));
-  }
-  const existingHistory = new Set(history.map(task => task.id));
-  for (const id of selectedHistory) if (!existingHistory.has(id)) selectedHistory.delete(id);
-  syncHistorySelection();
+  renderHistory();
   $('download-slot').classList.toggle('has-work', Boolean(running.download || downloads.length));
   $('download-status').textContent = '下载槽 · ' + (running.download ? '占用中' : '空闲');
   renderActive($('download'), running.download, 'download');
@@ -1364,8 +1563,22 @@ function renderMetrics(sample) {
     metric('CPU', sample.cpu),
     ...sample.gpu.map(g => metric('GPU ' + g.index, g.usage,
       `显存 ${(g.used/1024).toFixed(1)} / ${(g.total/1024).toFixed(1)} GiB`)),
-    metric('I/O WAIT', sample.wait)
+    pressureMetric(sample.psi)
   );
+}
+function pressureMetric(psi) {
+  const group = node('div', null, 'metric psi-metric');
+  group.title = 'PSI · 上一采样区间内至少一个任务因该资源停顿的时间比例';
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', '整机资源压力 PSI');
+  group.append(node('span', 'PSI', 'metric-label'));
+  for (const [key, label] of [['cpu', 'CPU'], ['io', 'I/O'], ['memory', '内存']]) {
+    const value = psi?.[key];
+    const reading = node('span', null, 'psi-reading psi-' + key);
+    reading.append(node('span', label), node('strong', Number.isFinite(value) ? value.toFixed(2) + '%' : '—'));
+    group.append(reading);
+  }
+  return group;
 }
 function metric(label, value, extra) {
   const block = node('div', null, 'metric');

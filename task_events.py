@@ -16,7 +16,7 @@ import time
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from experiment_files import TASK_ID, atomic_create, read_object, require_available
+from experiment_files import TASK_ID, add_connection_options, atomic_create, read_object, require_available, resolve_port
 
 
 def subscription_directory(port, session_id=None):
@@ -168,7 +168,7 @@ def acknowledge(port, task_id, cursor, session):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("task_id", nargs="*")
-    parser.add_argument("--port", type=int)
+    add_connection_options(parser)
     parser.add_argument("--receipt", type=Path, help="从入队回执读取任务、端口与订阅会话")
     parser.add_argument("--experiment-dir", type=Path, help="使用目录中的 console-receipt.json / console-event.json")
     parser.add_argument("--save", type=Path, help="保存包含目标终态的事件原包，不覆盖已有文件")
@@ -196,23 +196,18 @@ def main():
                 args.save = args.save or args.experiment_dir / "console-event.json"
         elif args.ack_saved:
             parser.error("--ack-saved requires --experiment-dir")
+        receipt_port = None
         if args.receipt:
             if args.task_id:
                 parser.error("--receipt 与手工任务 ID 不能同时使用")
-            task, port, session = receipt_metadata(read_object(args.receipt))
-            if args.port is not None and port is not None and args.port != port:
-                parser.error("--port 与回执中的控制台端口不匹配")
+            task, receipt_port, session = receipt_metadata(read_object(args.receipt))
             if args.session_id is not None and session is not None and args.session_id != session:
                 parser.error("--session-id 与回执中的订阅会话不匹配")
             args.task_id = [task]
-            args.port = args.port if args.port is not None else port
             args.session_id = args.session_id if args.session_id is not None else session
-            if args.port is None:
-                parser.error("该旧回执未记录端口，须显式提供 --port")
         if not args.task_id:
             parser.error("需要任务 ID 或 --receipt")
-        if args.port is None:
-            args.port = 8862
+        args.port = resolve_port(args.port, args.config, receipt_port)
         if args.session_id is None:
             args.session_id = os.environ.get("CODEX_THREAD_ID")
         if not 1 <= args.port <= 65535 or any(not TASK_ID.fullmatch(task) for task in args.task_id):

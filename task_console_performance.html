@@ -44,7 +44,7 @@ canvas{display:block;width:100%;height:240px;cursor:crosshair}
 <p id="inspection">悬浮曲线可查看同一时刻的两图读数</p>
 <main class="performance-layout">
   <div>
-<section><h2>CPU 与 I/O WAIT</h2><canvas id="host" aria-label="CPU 和 I/O WAIT 曲线"></canvas><div class="legend"></div></section>
+<section><h2>CPU 利用率与资源压力</h2><canvas id="host" aria-label="CPU 利用率及 CPU、I/O、内存 PSI 曲线"></canvas><div class="legend"></div></section>
 <section><h2>GPU 利用率与显存</h2><canvas id="gpu" aria-label="GPU 利用率和显存占用曲线"></canvas><div class="legend"></div></section>
   </div>
   <section id="event-panel" aria-labelledby="event-panel-title">
@@ -268,7 +268,12 @@ function render() {
     new Date(event.at * 1000).toLocaleTimeString() + ' ' + eventTypes[event.kind][0] + ' · ' + event.name
   ).join(' ｜ ');
   const percent = (_, value) => value.toFixed(1) + '%';
-  plot($('host'), [['CPU',s=>s.cpu,percent],['I/O WAIT',s=>s.wait,percent]],start,end,data,selected,events,ranges);
+  plot($('host'), [
+    ['CPU 利用率',s=>s.cpu,percent],
+    ['CPU 压力',s=>s.psi?.cpu,percent],
+    ['I/O 压力',s=>s.psi?.io,percent],
+    ['内存压力',s=>s.psi?.memory,percent]
+  ],start,end,data,selected,events,ranges);
   const indexes = [...new Set(data.flatMap(s=>s.gpu.map(g=>g.index)))].sort((a,b)=>a-b);
   const lines = indexes.flatMap(index => {
     const gpu = sample => sample.gpu.find(g=>g.index===index);
